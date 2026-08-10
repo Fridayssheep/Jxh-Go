@@ -20,7 +20,7 @@ var (
 
 func ValidateApplicantFields(fields ApplicantFields, verificationMessage string) ApplicantFields {
 	result := cloneApplicantFields(fields)
-	result.ValidationErrors = make([]string, 0, 3)
+	result.ValidationErrors = make([]string, 0, 6)
 	studentID := optionalValue(result.StudentID)
 	name := optionalValue(result.Name)
 	major := optionalValue(result.Major)
@@ -39,8 +39,53 @@ func ValidateApplicantFields(fields ApplicantFields, verificationMessage string)
 	} else if !strings.Contains(verificationMessage, major) {
 		result.ValidationErrors = append(result.ValidationErrors, "major_not_in_verification_message")
 	}
+	result.ValidationErrors = append(result.ValidationErrors, applicantFieldOverlapErrors(studentID, name, major)...)
 	result.Valid = len(result.ValidationErrors) == 0
 	return result
+}
+
+func applicantFieldsHaveOverlap(fields ApplicantFields) bool {
+	return len(applicantFieldOverlapErrors(optionalValue(fields.StudentID), optionalValue(fields.Name), optionalValue(fields.Major))) > 0
+}
+
+func applicantFieldOverlapErrors(studentID, name, major string) []string {
+	checks := []struct {
+		leftCode  string
+		rightCode string
+		left      string
+		right     string
+	}{
+		{leftCode: "student_id", rightCode: "name", left: studentID, right: name},
+		{leftCode: "student_id", rightCode: "major", left: studentID, right: major},
+		{leftCode: "name", rightCode: "major", left: name, right: major},
+	}
+	var result []string
+	for _, check := range checks {
+		if applicantFieldValuesOverlap(check.left, check.right) {
+			result = append(result, check.leftCode+"_"+check.rightCode+"_overlap")
+		}
+	}
+	return result
+}
+
+func applicantFieldValuesOverlap(left, right string) bool {
+	left = normalizeApplicantFieldForOverlap(left)
+	right = normalizeApplicantFieldForOverlap(right)
+	if left == "" || right == "" {
+		return false
+	}
+	return left == right || strings.Contains(left, right) || strings.Contains(right, left)
+}
+
+func normalizeApplicantFieldForOverlap(value string) string {
+	var builder strings.Builder
+	for _, character := range value {
+		if unicode.IsSpace(character) || unicode.IsPunct(character) || unicode.IsSymbol(character) {
+			continue
+		}
+		builder.WriteRune(unicode.ToLower(character))
+	}
+	return builder.String()
 }
 
 func validApplicantName(value string) bool {

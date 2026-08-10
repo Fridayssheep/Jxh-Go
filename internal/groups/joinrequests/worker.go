@@ -159,6 +159,9 @@ func (s *Service) automaticDecision(ctx context.Context, request Request, policy
 		review.Outcome, review.ReasonCode, review.Reason = ReviewRejected, code, reason
 		return ActionReject, review, policy.AutoReject, nil
 	}
+	if applicantFieldsHaveOverlap(*request.AIParse.Fields) {
+		return reject("applicant_fields_overlap", "AI 提取的姓名、学号或专业相互重复或重叠，无法通过自动校验。")
+	}
 	if !request.AIParse.Fields.Valid {
 		return reject("applicant_fields_invalid", "AI 提取的姓名、学号或专业不完整，无法通过自动校验。")
 	}

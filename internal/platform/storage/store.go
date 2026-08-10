@@ -178,13 +178,13 @@ func systemGroupRequestUpdates(record grouprequest.Record) map[string]any {
 		)
 	}
 	if record.StudentID != "" {
-		updates["student_id"] = record.StudentID
+		updates["student_id"] = gorm.Expr("IF(ai_parse_status = ?, student_id, ?)", grouprequest.AIParseSucceeded, record.StudentID)
 	}
 	if record.StudentName != "" {
-		updates["student_name"] = record.StudentName
+		updates["student_name"] = gorm.Expr("IF(ai_parse_status = ?, student_name, ?)", grouprequest.AIParseSucceeded, record.StudentName)
 	}
 	if record.Major != "" {
-		updates["major"] = record.Major
+		updates["major"] = gorm.Expr("IF(ai_parse_status = ?, major, ?)", grouprequest.AIParseSucceeded, record.Major)
 	}
 	if record.ProcessedAt != nil {
 		updates["processed_at"] = gorm.Expr("COALESCE(processed_at, ?)", *record.ProcessedAt)
@@ -230,15 +230,9 @@ func (s *Store) CompleteGroupJoinRequestAI(ctx context.Context, id uint64, field
 	updates := map[string]any{
 		"ai_parse_status": grouprequest.AIParseSucceeded,
 		"ai_parsed_at":    at,
-	}
-	if fields.StudentID != "" {
-		updates["student_id"] = fields.StudentID
-	}
-	if fields.StudentName != "" {
-		updates["student_name"] = fields.StudentName
-	}
-	if fields.Major != "" {
-		updates["major"] = fields.Major
+		"student_id":      fields.StudentID,
+		"student_name":    fields.StudentName,
+		"major":           fields.Major,
 	}
 	return s.db.WithContext(ctx).Model(&GroupJoinRequest{}).
 		Where("id = ? AND ai_parse_status = ?", id, grouprequest.AIParsePending).

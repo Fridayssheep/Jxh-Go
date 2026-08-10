@@ -739,7 +739,9 @@ func (s *Store) ListRequests(ctx context.Context, query joinrequests.ListQuery) 
 	if query.Query != "" {
 		pattern := "%" + escapeManagerLike(query.Query) + "%"
 		db = db.Where(`request.flag LIKE ? ESCAPE '\\' OR CAST(request.user_id AS CHAR) LIKE ? ESCAPE '\\'
-OR COALESCE(request.applicant_nickname, '') LIKE ? ESCAPE '\\'`, pattern, pattern, pattern)
+OR COALESCE(request.applicant_nickname, '') LIKE ? ESCAPE '\\' OR COALESCE(request.student_id, '') LIKE ? ESCAPE '\\'
+OR COALESCE(request.student_name, '') LIKE ? ESCAPE '\\' OR COALESCE(request.major, '') LIKE ? ESCAPE '\\'`,
+			pattern, pattern, pattern, pattern, pattern, pattern)
 	}
 	var totalCount int64
 	// Count mutates GORM's DISTINCT/SELECT clauses; keep those changes off the row query.

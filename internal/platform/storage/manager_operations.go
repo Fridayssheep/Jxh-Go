@@ -234,7 +234,7 @@ type telemetryEventManagerRow struct {
 func (telemetryEventManagerRow) TableName() string { return "bot_operation_events" }
 
 type telemetryDailyManagerRow struct {
-	BucketDate  time.Time `gorm:"column:bucket_date;primaryKey"`
+	BucketDate  string    `gorm:"column:bucket_date;primaryKey"` // DATE column: use string to avoid timezone conversion
 	Timezone    string    `gorm:"column:timezone;primaryKey"`
 	MetricKey   string    `gorm:"column:metric_key;primaryKey"`
 	GroupID     int64     `gorm:"column:group_id;primaryKey"`
@@ -2531,7 +2531,7 @@ func telemetryEventCount(row telemetryEventManagerRow) uint64 {
 }
 
 func dailyAccumulatorKey(row telemetryDailyManagerRow) string {
-	return row.BucketDate.Format("2006-01-02") + "\x00" + row.MetricKey + "\x00" + strconv.FormatInt(row.GroupID, 10) + "\x00" + row.FeatureKey + "\x00" + row.Outcome
+	return row.BucketDate + "\x00" + row.MetricKey + "\x00" + strconv.FormatInt(row.GroupID, 10) + "\x00" + row.FeatureKey + "\x00" + row.Outcome
 }
 
 func (s *Store) AggregateTelemetryDaily(ctx context.Context, completedBefore time.Time, timezone string) error {
@@ -2550,8 +2550,9 @@ func (s *Store) AggregateTelemetryDaily(ctx context.Context, completedBefore tim
 	dates := make(map[string]struct{})
 	for _, event := range events {
 		local := event.OccurredAt.In(location)
-		date := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.UTC)
-		dates[date.Format("2006-01-02")] = struct{}{}
+		// Use date string directly to avoid timezone conversion issues with GORM
+		dateStr := local.Format("2006-01-02")
+		dates[dateStr] = struct{}{}
 		groups := []int64{0}
 		if event.GroupID != nil && *event.GroupID != 0 {
 			groups = append(groups, *event.GroupID)
@@ -2569,7 +2570,7 @@ func (s *Store) AggregateTelemetryDaily(ctx context.Context, completedBefore tim
 				for _, feature := range features {
 					for _, outcome := range outcomes {
 						prototype := telemetryDailyManagerRow{
-							BucketDate: date, Timezone: timezone, MetricKey: string(metric),
+							BucketDate: dateStr, Timezone: timezone, MetricKey: string(metric),
 							GroupID: groupID, FeatureKey: feature, Outcome: outcome,
 						}
 						key := dailyAccumulatorKey(prototype)
@@ -3011,7 +3012,12 @@ func (s *Store) LoadTimeseries(ctx context.Context, query analytics.StoreTimeser
 	}
 	dailyBuckets := make(map[time.Time][]telemetryDailyManagerRow)
 	for _, row := range daily {
-		bucket := time.Date(row.BucketDate.Year(), row.BucketDate.Month(), row.BucketDate.Day(), 0, 0, 0, 0, location).UTC()
+		// Parse date string back to time.Time for bucketing
+		bucketDate, err := time.ParseInLocation("2006-01-02", row.BucketDate, location)
+		if err != nil {
+			continue // Skip invalid dates
+		}
+		bucket := bucketDate.UTC()
 		dailyBuckets[bucket] = append(dailyBuckets[bucket], row)
 	}
 	starts := make([]time.Time, 0, len(buckets)+len(dailyBuckets))

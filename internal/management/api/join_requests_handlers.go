@@ -281,7 +281,7 @@ func (h *JoinRequestHandlers) importAdmissionRoster(w http.ResponseWriter, r *ht
 	defer file.Close()
 	data, err := io.ReadAll(file)
 	if err != nil {
-		writeAPIError(w, r, http.StatusBadRequest, CodeBadRequest, "admission roster file is invalid", nil, false)
+		writeAPIError(w, r, http.StatusBadRequest, CodeBadRequest, fmt.Sprintf("failed to read admission roster file: %v", err), nil, false)
 		return
 	}
 	identity, _ := AuthFromContext(r.Context())

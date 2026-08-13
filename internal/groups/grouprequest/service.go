@@ -158,7 +158,7 @@ func (s *Service) Record(ctx context.Context, record Record) error {
 	if record.GroupID <= 0 || record.UserID <= 0 {
 		return fmt.Errorf("群申请群号或申请人 QQ 无效")
 	}
-	record = normalizeRecord(record, s.now(), s.extractApplicant != nil)
+	record = normalizeRecord(record, s.now().UTC(), s.extractApplicant != nil)
 	if err := s.store.UpsertGroupJoinRequest(ctx, record); err != nil {
 		return err
 	}
@@ -184,7 +184,7 @@ func (s *Service) Reconcile(ctx context.Context, records []Record) error {
 			reconcileErrors = append(reconcileErrors, fmt.Errorf("第 %d 条群申请群号或申请人 QQ 无效", index+1))
 			continue
 		}
-		record = normalizeRecord(record, s.now(), s.extractApplicant != nil)
+		record = normalizeRecord(record, s.now().UTC(), s.extractApplicant != nil)
 		if err := s.store.UpsertGroupJoinRequest(ctx, record); err != nil {
 			reconcileErrors = append(reconcileErrors, fmt.Errorf("同步第 %d 条群申请: %w", index+1, err))
 			continue

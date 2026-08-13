@@ -127,7 +127,7 @@ func (e *FileEditor) Update(ctx context.Context, expectedVersion uint64, patch S
 		return Settings{}, nil, ErrInvalidDocument
 	}
 	if err := validateStrictDocument(candidate); err != nil {
-		return Settings{}, nil, ErrInvalidDocument
+		return Settings{}, nil, fmt.Errorf("%w: %v", ErrInvalidDocument, err)
 	}
 	if _, err := settingsFromDocument(e.path, candidate); err != nil {
 		return Settings{}, nil, err

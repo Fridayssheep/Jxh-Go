@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"log"
 	"sort"
 	"strconv"
 	"strings"
@@ -350,9 +351,15 @@ type approvedEvidenceSource struct {
 }
 
 func approvedEvidenceQuery(tx *gorm.DB) *gorm.DB {
-	return tx.Table("group_join_requests AS request").Select(`request.id AS request_id, request.student_id, request.student_name,
-request.major, COALESCE(request.comment, '') AS verification_message,
-decision.decision_id, decision.source AS approval_source, request.group_id`).
+	// Extract fields from field_snapshot (JSON) rather than request table columns to ensure
+	// we use the exact values that were validated and used in the approval decision.
+	return tx.Table("group_join_requests AS request").Select(`request.id AS request_id,
+	COALESCE(JSON_UNQUOTE(JSON_EXTRACT(decision.field_snapshot, '$.student_id')), request.student_id) AS student_id,
+	COALESCE(JSON_UNQUOTE(JSON_EXTRACT(decision.field_snapshot, '$.name')), request.student_name) AS student_name,
+	COALESCE(JSON_UNQUOTE(JSON_EXTRACT(decision.field_snapshot, '$.major')), request.major) AS major,
+	COALESCE(request.comment, '') AS verification_message,
+	decision.decision_id, decision.source AS approval_source, request.group_id`).
+
 		Joins("JOIN group_join_decisions AS decision ON decision.decision_id = request.last_decision_id AND decision.request_id = request.id").
 		Where("request.decision_status = ? AND request.ai_parse_status = ? AND decision.status = ? AND decision.action = ? AND decision.source IN ?",
 			joinrequests.DecisionApproved, joinrequests.AIParseSucceeded, joinrequests.AttemptConfirmed, joinrequests.ActionApprove,
@@ -410,8 +417,14 @@ func (s *Store) RebuildMajorEvidence(ctx context.Context, mutation joinrequests.
 			return err
 		}
 		for _, source := range sources {
-			if _, err := insertEvidenceSource(tx, source, context.OccurredAt); err != nil {
+			inserted, err := insertEvidenceSource(tx, source, context.OccurredAt)
+			if err != nil {
 				return err
+			}
+			if !inserted {
+				// Log skipped samples for data quality monitoring
+				// This happens when validation fails (e.g., student_id format, empty major)
+				log.Printf("DEBUG: skipped evidence source request_id=%d decision_id=%s: validation failed", source.RequestID, source.DecisionID)
 			}
 		}
 		if err := renormalizeEvidenceSamples(tx, context.OccurredAt); err != nil {

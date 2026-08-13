@@ -134,7 +134,7 @@ func validAutomaticReview(value AutomaticReview) bool {
 		!validText(value.Reason, 500, false) || !validUTCTime(value.ReviewedAt) {
 		return false
 	}
-	if value.Roster.Status != RosterNotConfigured && value.Roster.Status != RosterMatched && value.Roster.Status != RosterNotFound &&
+	if value.Roster.Status != RosterNotConfigured && value.Roster.Status != RosterFound && value.Roster.Status != RosterNotFound &&
 		value.Roster.Status != RosterMajorMismatch && value.Roster.Status != RosterUnavailable {
 		return false
 	}

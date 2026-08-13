@@ -110,6 +110,16 @@ func (s *Service) ProcessAutoApprovals(ctx context.Context) error {
 			processErrors = append(processErrors, ErrInvalidData)
 			continue
 		}
+		// Verify evidence version hasn't changed since the review was performed.
+		// If evidence was rebuilt between review and reservation, the decision may be based on stale data.
+		if review.Evidence != nil {
+			currentEvidence, err := s.store.GetMajorEvidence(ctx, review.StudentID.EnrollmentYear, review.StudentID.MajorCode)
+			if err == nil && currentEvidence.Version != review.Evidence.Version {
+				// Evidence version changed - abort this decision and let it be retried with fresh evidence
+				processErrors = append(processErrors, fmt.Errorf("evidence version changed (had %d, now %d) - decision aborted for retry", review.Evidence.Version, currentEvidence.Version))
+				continue
+			}
+		}
 		if _, err := s.execute(ctx, item, externalReason); err != nil &&
 			!errors.Is(err, ErrExternalFailure) && !errors.Is(err, ErrDependencyUnavailable) {
 			processErrors = append(processErrors, err)
@@ -180,7 +190,7 @@ func (s *Service) automaticDecision(ctx context.Context, request Request, policy
 			review.Roster.Status = RosterNotFound
 			return reject("student_not_in_roster", "当前录取名单中未找到该学号。")
 		}
-		review.Roster.Status = RosterMatched
+		review.Roster.Status = RosterFound
 		// A roster major is authoritative context for the AI, not a backend string-matching
 		// decision. Even textually equal names are passed through the same semantic judge so
 		// all equivalence and conflict decisions use one consistent policy.
@@ -213,6 +223,8 @@ func (s *Service) automaticDecision(ctx context.Context, request Request, policy
 		RosterMajor: rosterMajor,
 	})
 	if err != nil {
+		// Log detailed error for diagnostics before wrapping
+		log.Printf("WARN: AI major judge failed for %s-%s: %v", evidence.EnrollmentYear, evidence.MajorCode, err)
 		review.Outcome, review.ReasonCode, review.Reason = ReviewDependencyPending, "major_judge_unavailable", "AI 专业判断服务暂时不可用，等待重试。"
 		return "", review, false, fmt.Errorf("judge major code: %w", ErrDependencyUnavailable)
 	}
@@ -250,7 +262,7 @@ func hasRejectableMajorityConflict(totalSamples, conflictingSamples uint64) bool
 
 func tallyMajorAssessments(evidence MajorEvidence, judgement MajorCodeJudgement) (MajorCodeJudgement, error) {
 	if len(judgement.Assessments) != len(evidence.MajorCounts) {
-		return MajorCodeJudgement{}, ErrInvalidData
+		return MajorCodeJudgement{}, ErrAssessmentCountMismatch
 	}
 	counts := make(map[string]uint64, len(evidence.MajorCounts))
 	judgement.MatchingSamples = 0
@@ -258,10 +270,10 @@ func tallyMajorAssessments(evidence MajorEvidence, judgement MajorCodeJudgement)
 	judgement.UncertainSamples = 0
 	for _, item := range evidence.MajorCounts {
 		if item.Major == "" || item.Count == 0 {
-			return MajorCodeJudgement{}, ErrInvalidData
+			return MajorCodeJudgement{}, ErrEmptyMajorInEvidence
 		}
 		if _, exists := counts[item.Major]; exists {
-			return MajorCodeJudgement{}, ErrInvalidData
+			return MajorCodeJudgement{}, ErrDuplicateMajorInEvidence
 		}
 		counts[item.Major] = item.Count
 	}
@@ -269,10 +281,10 @@ func tallyMajorAssessments(evidence MajorEvidence, judgement MajorCodeJudgement)
 	for _, assessment := range judgement.Assessments {
 		count, exists := counts[assessment.Major]
 		if !exists {
-			return MajorCodeJudgement{}, ErrInvalidData
+			return MajorCodeJudgement{}, ErrAssessmentMajorNotFound
 		}
 		if _, duplicate := seen[assessment.Major]; duplicate {
-			return MajorCodeJudgement{}, ErrInvalidData
+			return MajorCodeJudgement{}, ErrDuplicateMajorInAssessment
 		}
 		seen[assessment.Major] = struct{}{}
 		switch assessment.Relation {
@@ -283,11 +295,11 @@ func tallyMajorAssessments(evidence MajorEvidence, judgement MajorCodeJudgement)
 		case MajorAssessmentUncertain:
 			judgement.UncertainSamples += count
 		default:
-			return MajorCodeJudgement{}, ErrInvalidData
+			return MajorCodeJudgement{}, ErrInvalidAssessmentRelation
 		}
 	}
 	if judgement.MatchingSamples+judgement.ConflictingSamples+judgement.UncertainSamples != evidence.TotalSamples {
-		return MajorCodeJudgement{}, ErrInvalidData
+		return MajorCodeJudgement{}, ErrSampleCountMismatch
 	}
 	return judgement, nil
 }

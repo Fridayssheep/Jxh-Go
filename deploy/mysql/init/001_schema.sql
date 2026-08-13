@@ -700,10 +700,13 @@ VALUES
 INSERT INTO `join_approval_rule_state`
   (`rule_version`, `status`, `evidence_version`, `activated_at`, `rebuilt_at`, `last_error_code`, `revision`)
 VALUES
-  (2, 'building', 0, NULL, NULL, NULL, 1);
+	(2, 'building', 0, NULL, NULL, NULL, 1),
+	(3, 'building', 0, NULL, NULL, NULL, 1);
 
 INSERT INTO `schema_migrations` (`version`, `name`, `applied_at`)
 VALUES (2, '002_join_approval_v2.sql', CURRENT_TIMESTAMP(3));
+INSERT INTO `schema_migrations` (`version`, `name`, `applied_at`)
+VALUES (3, '003_join_approval_v3.sql', CURRENT_TIMESTAMP(3));
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
 
 /*!40101 SET SQL_MODE=@OLD_SQL_MODE */;

@@ -14,13 +14,14 @@ const (
 	MajorCodeOffset         = 6
 	MajorCodeLength         = 3
 	MinimumEvidenceSamples  = 3
-	AutoApprovalRuleVersion = uint64(2)
+	AutoApprovalRuleVersion = uint64(3)
 )
 
 type ReviewOutcome string
 type RosterLookupStatus string
 type MajorCodeDecision string
 type JudgementConfidence string
+type MajorAssessmentRelation string
 type RuleStateStatus string
 
 const (
@@ -41,6 +42,10 @@ const (
 	ConfidenceHigh   JudgementConfidence = "high"
 	ConfidenceMedium JudgementConfidence = "medium"
 	ConfidenceLow    JudgementConfidence = "low"
+
+	MajorAssessmentMatch     MajorAssessmentRelation = "match"
+	MajorAssessmentConflict  MajorAssessmentRelation = "conflict"
+	MajorAssessmentUncertain MajorAssessmentRelation = "uncertain"
 
 	RuleStateBuilding RuleStateStatus = "building"
 	RuleStateReady    RuleStateStatus = "ready"
@@ -73,9 +78,19 @@ type MajorEvidence struct {
 }
 
 type MajorCodeJudgement struct {
-	Decision   MajorCodeDecision   `json:"decision"`
-	Confidence JudgementConfidence `json:"confidence"`
-	Reason     string              `json:"reason"`
+	Decision           MajorCodeDecision   `json:"decision"`
+	Confidence         JudgementConfidence `json:"confidence"`
+	Reason             string              `json:"reason"`
+	Assessments        []MajorAssessment   `json:"assessments,omitempty"`
+	MatchingSamples    uint64              `json:"matching_samples,omitempty"`
+	ConflictingSamples uint64              `json:"conflicting_samples,omitempty"`
+	UncertainSamples   uint64              `json:"uncertain_samples,omitempty"`
+}
+
+type MajorAssessment struct {
+	Major      string                  `json:"major"`
+	Relation   MajorAssessmentRelation `json:"relation"`
+	Confidence JudgementConfidence     `json:"confidence"`
 }
 
 type RosterAssessment struct {
@@ -130,6 +145,7 @@ type AutomaticRuleConfiguration struct {
 	MajorCodeLength      int
 	CurrentYear          string
 	MinimumSamples       int
+	ConflictThresholdPct int
 }
 
 type EvidenceSummary struct {
@@ -137,6 +153,11 @@ type EvidenceSummary struct {
 	MajorCode      string
 	TotalSamples   uint64
 	MajorCounts    []MajorCount
+}
+
+type MajorEvidenceListQuery struct {
+	Page  int
+	Limit int
 }
 
 type EvidenceSample struct {

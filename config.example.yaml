@@ -106,6 +106,9 @@ ai:
   api_key: ""
   # ChatModel 名称。openai 填模型名；ark 填方舟推理接入点 ID，如 ep-xxxxxxxx。
   model: ""
+  # 是否向模型开启深度思考。OpenAI 兼容接口使用 enable_thinking，Ark 使用 thinking.type。
+  # 可由 JXH_AI_THINKING_ENABLED 覆盖。
+  thinking_enabled: false
   # 单次 AI 请求的总超时时间，适用于 ReAct 问答和群申请字段提取，单位秒。
   timeout_sec: 30
   # /ai 问题最大长度，超过后会截断。

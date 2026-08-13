@@ -152,19 +152,28 @@ func aggregateMajorCounts(rows []majorEvidenceCountRow) []joinrequests.MajorCoun
 	return sortedMajorCounts(counts)
 }
 
-func (s *Store) ListMajorEvidence(ctx context.Context) ([]joinrequests.EvidenceSummary, joinrequests.RuleState, error) {
+func (s *Store) ListMajorEvidence(ctx context.Context, query joinrequests.MajorEvidenceListQuery) (joinrequests.Page[joinrequests.EvidenceSummary], joinrequests.RuleState, error) {
 	state, err := s.GetAutomaticRuleState(ctx)
 	if err != nil {
-		return nil, joinrequests.RuleState{}, err
+		return joinrequests.Page[joinrequests.EvidenceSummary]{}, joinrequests.RuleState{}, err
 	}
 	var rows []majorEvidenceCountRow
 	err = s.db.WithContext(ctx).Table("join_major_code_samples").
 		Select("enrollment_year, major_code, normalized_major, major_name AS major, COUNT(*) AS sample_count").Where("active = TRUE").
 		Group("enrollment_year, major_code, normalized_major, major_name").Order("enrollment_year DESC").Order("major_code ASC").Order("sample_count DESC").Order("major_name ASC").Scan(&rows).Error
 	if err != nil {
-		return nil, joinrequests.RuleState{}, err
+		return joinrequests.Page[joinrequests.EvidenceSummary]{}, joinrequests.RuleState{}, err
 	}
-	return aggregateEvidenceSummaries(rows), state, nil
+	all := aggregateEvidenceSummaries(rows)
+	offset := (query.Page - 1) * query.Limit
+	if offset > len(all) {
+		offset = len(all)
+	}
+	end := offset + query.Limit
+	if end > len(all) {
+		end = len(all)
+	}
+	return joinrequests.Page[joinrequests.EvidenceSummary]{Items: all[offset:end], HasMore: end < len(all), TotalCount: len(all)}, state, nil
 }
 
 func aggregateEvidenceSummaries(rows []majorEvidenceCountRow) []joinrequests.EvidenceSummary {

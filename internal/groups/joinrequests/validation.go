@@ -126,7 +126,7 @@ func validDecision(value Decision) bool {
 }
 
 func validAutomaticReview(value AutomaticReview) bool {
-	if value.RuleVersion != AutoApprovalRuleVersion ||
+	if value.RuleVersion < 2 || value.RuleVersion > AutoApprovalRuleVersion ||
 		value.Outcome != ReviewPassed && value.Outcome != ReviewRejected && value.Outcome != ReviewDependencyPending ||
 		value.StudentID.ExpectedLength != StudentIDLength || value.StudentID.ActualLength < 0 ||
 		!validText(value.StudentID.ExpectedYear, 4, false) || !validText(value.StudentID.EnrollmentYear, 4, true) ||
@@ -153,6 +153,13 @@ func validAutomaticReview(value AutomaticReview) bool {
 			value.Judgement.Confidence != ConfidenceHigh && value.Judgement.Confidence != ConfidenceMedium && value.Judgement.Confidence != ConfidenceLow ||
 			!validText(value.Judgement.Reason, 500, false) {
 			return false
+		}
+		for _, assessment := range value.Judgement.Assessments {
+			if !validText(assessment.Major, 128, false) ||
+				assessment.Relation != MajorAssessmentMatch && assessment.Relation != MajorAssessmentConflict && assessment.Relation != MajorAssessmentUncertain ||
+				assessment.Confidence != ConfidenceHigh && assessment.Confidence != ConfidenceMedium && assessment.Confidence != ConfidenceLow {
+				return false
+			}
 		}
 	}
 	return true

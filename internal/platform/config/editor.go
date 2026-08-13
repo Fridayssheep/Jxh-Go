@@ -37,14 +37,15 @@ type FileEditor struct {
 }
 
 var editableEnvironmentFields = map[string]string{
-	"JXH_AI_API_KEY":      "ai.api_key",
-	"JXH_AI_BASE_URL":     "ai.base_url",
-	"JXH_AI_MODEL":        "ai.model",
-	"JXH_AI_PROVIDER":     "ai.provider",
-	"JXH_QUOTE_BASE_URL":  "quote.base_url",
-	"JXH_WPS_SHARE_URL":   "wps.share_url",
-	"JXH_WPS_SID":         "wps.sid",
-	"JXH_WPS_TIMEOUT_SEC": "wps.timeout_sec",
+	"JXH_AI_API_KEY":          "ai.api_key",
+	"JXH_AI_BASE_URL":         "ai.base_url",
+	"JXH_AI_MODEL":            "ai.model",
+	"JXH_AI_PROVIDER":         "ai.provider",
+	"JXH_AI_THINKING_ENABLED": "ai.thinking_enabled",
+	"JXH_QUOTE_BASE_URL":      "quote.base_url",
+	"JXH_WPS_SHARE_URL":       "wps.share_url",
+	"JXH_WPS_SID":             "wps.sid",
+	"JXH_WPS_TIMEOUT_SEC":     "wps.timeout_sec",
 }
 
 func NewFileEditor(path string) (*FileEditor, error) {
@@ -191,6 +192,7 @@ func settingsFromDocument(path string, raw []byte) (Settings, error) {
 			Model:            cfg.AI.Model,
 			TimeoutSec:       cfg.AI.TimeoutSec,
 			MaxQuestionChars: cfg.AI.MaxQuestionChars,
+			ThinkingEnabled:  cfg.AI.ThinkingEnabled,
 		},
 		Quote:                QuoteSettings{BaseURL: cfg.Quote.BaseURL, TimeoutSec: cfg.Quote.TimeoutSec},
 		Time:                 TimeSettings{AppTimezone: cfg.App.Timezone, SchedulerTimezone: cfg.Scheduler.Timezone},
@@ -223,6 +225,7 @@ func validateEffectiveSettings(settings Settings) error {
 		AI: &AISettingsPatch{
 			Provider: &settings.AI.Provider, BaseURL: &settings.AI.BaseURL, Model: &settings.AI.Model,
 			TimeoutSec: &settings.AI.TimeoutSec, MaxQuestionChars: &settings.AI.MaxQuestionChars,
+			ThinkingEnabled: &settings.AI.ThinkingEnabled,
 		},
 		Quote:     &QuoteSettingsPatch{BaseURL: &settings.Quote.BaseURL, TimeoutSec: &settings.Quote.TimeoutSec},
 		Time:      &TimeSettingsPatch{AppTimezone: &settings.Time.AppTimezone, SchedulerTimezone: &settings.Time.SchedulerTimezone},
@@ -324,6 +327,7 @@ func applySettingsPatch(document *yaml.Node, patch SettingsPatch) ([]string, err
 			{"ai.model", dereference(value.Model), value.Model != nil},
 			{"ai.timeout_sec", dereference(value.TimeoutSec), value.TimeoutSec != nil},
 			{"ai.max_question_chars", dereference(value.MaxQuestionChars), value.MaxQuestionChars != nil},
+			{"ai.thinking_enabled", dereference(value.ThinkingEnabled), value.ThinkingEnabled != nil},
 		} {
 			if item.set {
 				if err := set(item.path, item.value); err != nil {

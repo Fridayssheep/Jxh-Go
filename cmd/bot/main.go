@@ -666,20 +666,22 @@ func newAIServices(ctx context.Context, cfg config.Config, index *knowledge.Inde
 		return nil, nil, nil, nil
 	}
 	chatModel, err := ai.NewEinoModel(ctx, ai.EinoModelConfig{
-		Provider: cfg.AI.Provider,
-		BaseURL:  cfg.AI.BaseURL,
-		APIKey:   cfg.AI.APIKey,
-		Model:    cfg.AI.Model,
+		Provider:        cfg.AI.Provider,
+		BaseURL:         cfg.AI.BaseURL,
+		APIKey:          cfg.AI.APIKey,
+		Model:           cfg.AI.Model,
+		ThinkingEnabled: cfg.AI.ThinkingEnabled,
 	})
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	reviewModel, err := ai.NewEinoModel(ctx, ai.EinoModelConfig{
-		Provider: cfg.AI.Provider,
-		BaseURL:  cfg.AI.BaseURL,
-		APIKey:   cfg.AI.APIKey,
-		Model:    cfg.AI.Model,
-		JSONOnly: true,
+		Provider:        cfg.AI.Provider,
+		BaseURL:         cfg.AI.BaseURL,
+		APIKey:          cfg.AI.APIKey,
+		Model:           cfg.AI.Model,
+		JSONOnly:        true,
+		ThinkingEnabled: cfg.AI.ThinkingEnabled,
 	})
 	if err != nil {
 		return nil, nil, nil, err

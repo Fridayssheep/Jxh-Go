@@ -16,6 +16,7 @@ import (
 const applicantPrompt = `你负责从 QQ 群申请验证答案中提取学生资料的姓名、学号和专业等信息。
 只输出一个 JSON 对象，字段固定为 student_id、student_name、major。
 字段值必须逐字来自原文；无法确认时使用空字符串。不得推断、补全或改写专业名称。
+答案可能没有分隔符。应先识别连续 12 位数字为学号，再仔细拆分它前面的专业和中文姓名。例如原文"大数据郭俊霆302026347034"应提取 student_id="302026347034"、student_name="郭俊霆"、major="大数据"。
 不要输出 Markdown、解释或额外字段。`
 
 type ApplicantFields struct {

@@ -49,6 +49,7 @@ type AISettings struct {
 	Model            string      `json:"model"`
 	TimeoutSec       int         `json:"timeout_sec"`
 	MaxQuestionChars int         `json:"max_question_chars"`
+	ThinkingEnabled  bool        `json:"thinking_enabled"`
 }
 
 type QuoteSettings struct {
@@ -89,6 +90,7 @@ type AISettingsPatch struct {
 	Model            *string       `json:"model,omitempty"`
 	TimeoutSec       *int          `json:"timeout_sec,omitempty"`
 	MaxQuestionChars *int          `json:"max_question_chars,omitempty"`
+	ThinkingEnabled  *bool         `json:"thinking_enabled,omitempty"`
 }
 
 type QuoteSettingsPatch struct {
@@ -187,6 +189,9 @@ func (patch SettingsPatch) Paths() []string {
 		}
 		if value.MaxQuestionChars != nil {
 			paths = append(paths, "ai.max_question_chars")
+		}
+		if value.ThinkingEnabled != nil {
+			paths = append(paths, "ai.thinking_enabled")
 		}
 	}
 	if value := patch.Quote; value != nil {

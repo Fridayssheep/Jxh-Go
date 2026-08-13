@@ -26,17 +26,26 @@ func (s *Service) GetAutomaticRuleConfiguration(principal auth.Principal) (Autom
 		StudentIDLength: StudentIDLength, EnrollmentYearOffset: EnrollmentYearOffset,
 		EnrollmentYearLength: EnrollmentYearLength, MajorCodeOffset: MajorCodeOffset,
 		MajorCodeLength: MajorCodeLength, CurrentYear: s.now().In(s.location).Format("2006"),
-		MinimumSamples: MinimumEvidenceSamples,
+		MinimumSamples: MinimumEvidenceSamples, ConflictThresholdPct: 50,
 	}, nil
 }
 
-func (s *Service) ListMajorEvidence(ctx context.Context, principal auth.Principal) ([]EvidenceSummary, RuleState, error) {
+func (s *Service) ListMajorEvidence(ctx context.Context, principal auth.Principal, query MajorEvidenceListQuery) (Page[EvidenceSummary], RuleState, error) {
 	if !principal.Has(auth.PermissionJoinRequestsRead) {
-		return nil, RuleState{}, ErrForbidden
+		return Page[EvidenceSummary]{}, RuleState{}, ErrForbidden
 	}
-	items, state, err := s.store.ListMajorEvidence(ctx)
+	if query.Page == 0 {
+		query.Page = 1
+	}
+	if query.Limit == 0 {
+		query.Limit = 20
+	}
+	if query.Page < 1 || query.Page > 100_000 || query.Limit < 1 || query.Limit > 100 {
+		return Page[EvidenceSummary]{}, RuleState{}, ErrInvalidInput
+	}
+	items, state, err := s.store.ListMajorEvidence(ctx, query)
 	if err != nil {
-		return nil, RuleState{}, fmt.Errorf("list major code evidence: %w", err)
+		return Page[EvidenceSummary]{}, RuleState{}, fmt.Errorf("list major code evidence: %w", err)
 	}
 	return items, state, nil
 }

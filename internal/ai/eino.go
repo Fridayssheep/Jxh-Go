@@ -8,14 +8,16 @@ import (
 	arkmodel "github.com/cloudwego/eino-ext/components/model/ark"
 	openaimodel "github.com/cloudwego/eino-ext/components/model/openai"
 	"github.com/cloudwego/eino/components/model"
+	arkruntime "github.com/volcengine/volcengine-go-sdk/service/arkruntime/model"
 )
 
 type EinoModelConfig struct {
-	Provider string
-	BaseURL  string
-	APIKey   string
-	Model    string
-	JSONOnly bool
+	Provider        string
+	BaseURL         string
+	APIKey          string
+	Model           string
+	JSONOnly        bool
+	ThinkingEnabled bool
 }
 
 func NewEinoModel(ctx context.Context, cfg EinoModelConfig) (model.ToolCallingChatModel, error) {
@@ -36,6 +38,9 @@ func NewEinoModel(ctx context.Context, cfg EinoModelConfig) (model.ToolCallingCh
 			APIKey:  cfg.APIKey,
 			Model:   cfg.Model,
 		}
+		if cfg.ThinkingEnabled {
+			modelConfig.ExtraFields = map[string]any{"enable_thinking": true}
+		}
 		if cfg.JSONOnly {
 			modelConfig.ResponseFormat = &openaimodel.ChatCompletionResponseFormat{
 				Type: openaimodel.ChatCompletionResponseFormatTypeJSONObject,
@@ -44,9 +49,13 @@ func NewEinoModel(ctx context.Context, cfg EinoModelConfig) (model.ToolCallingCh
 		return openaimodel.NewChatModel(ctx, modelConfig)
 	case "ark":
 		modelConfig := &arkmodel.ChatModelConfig{
-			BaseURL: cfg.BaseURL,
-			APIKey:  cfg.APIKey,
-			Model:   cfg.Model,
+			BaseURL:  cfg.BaseURL,
+			APIKey:   cfg.APIKey,
+			Model:    cfg.Model,
+			Thinking: &arkruntime.Thinking{Type: arkruntime.ThinkingTypeDisabled},
+		}
+		if cfg.ThinkingEnabled {
+			modelConfig.Thinking.Type = arkruntime.ThinkingTypeEnabled
 		}
 		if cfg.JSONOnly {
 			modelConfig.ResponseFormat = &arkmodel.ResponseFormat{Type: "json_object"}

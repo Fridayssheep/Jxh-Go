@@ -94,6 +94,7 @@ type AIConfig struct {
 	Model            string `yaml:"model"`
 	TimeoutSec       int    `yaml:"timeout_sec"`
 	MaxQuestionChars int    `yaml:"max_question_chars"`
+	ThinkingEnabled  bool   `yaml:"thinking_enabled"`
 }
 
 type QuoteConfig struct {
@@ -298,6 +299,9 @@ func applyEnv(cfg *Config) error {
 	override("JXH_AI_BASE_URL", func(v string) { cfg.AI.BaseURL = v })
 	override("JXH_AI_API_KEY", func(v string) { cfg.AI.APIKey = v })
 	override("JXH_AI_MODEL", func(v string) { cfg.AI.Model = v })
+	if err := overrideBool("JXH_AI_THINKING_ENABLED", func(v bool) { cfg.AI.ThinkingEnabled = v }); err != nil {
+		return err
+	}
 	restartMode := os.Getenv("JXH_BOT_RESTART_MODE")
 	if restartMode == "" {
 		restartMode = string(BotRestartDisabled)

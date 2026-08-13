@@ -27,7 +27,7 @@ type JoinRequestOperations interface {
 	ListDecisions(context.Context, auth.Principal, joinrequests.DecisionListQuery) (joinrequests.Page[joinrequests.Decision], error)
 	Decide(context.Context, auth.Principal, string, uint64, joinrequests.DecisionInput, string, auth.MutationContext) (joinrequests.DecisionResult, error)
 	BulkDecide(context.Context, auth.Principal, joinrequests.BulkInput, string, auth.MutationContext) (joinrequests.BulkResult, error)
-	ListMajorEvidence(context.Context, auth.Principal) ([]joinrequests.EvidenceSummary, joinrequests.RuleState, error)
+	ListMajorEvidence(context.Context, auth.Principal, joinrequests.MajorEvidenceListQuery) (joinrequests.Page[joinrequests.EvidenceSummary], joinrequests.RuleState, error)
 	GetAutomaticRuleConfiguration(auth.Principal) (joinrequests.AutomaticRuleConfiguration, error)
 	ListMajorEvidenceSamples(context.Context, auth.Principal, joinrequests.EvidenceListQuery) (joinrequests.Page[joinrequests.EvidenceSample], error)
 	UpdateMajorEvidenceSample(context.Context, auth.Principal, uint64, uint64, joinrequests.EvidenceSamplePatch, auth.MutationContext) (joinrequests.EvidenceSample, error)
@@ -105,6 +105,7 @@ type automaticRuleConfigurationDTO struct {
 	MajorCodeLength      int    `json:"major_code_length"`
 	CurrentYear          string `json:"current_year"`
 	MinimumSamples       int    `json:"minimum_samples"`
+	ConflictThresholdPct int    `json:"conflict_threshold_percent"`
 }
 
 type evidenceSampleDTO struct {
@@ -141,7 +142,17 @@ func mapAdmissionRosterStatus(value joinrequests.AdmissionRosterStatus) admissio
 
 func (h *JoinRequestHandlers) listMajorEvidence(w http.ResponseWriter, r *http.Request) {
 	identity, _ := AuthFromContext(r.Context())
-	items, state, err := h.service.ListMajorEvidence(r.Context(), principalFromAuth(identity))
+	page, err := ParsePage(r.URL.Query().Get("page"))
+	if err != nil {
+		writeAPIError(w, r, http.StatusBadRequest, CodeBadRequest, "evidence query is invalid", nil, false)
+		return
+	}
+	limit, err := ParseLimit(r.URL.Query().Get("limit"))
+	if err != nil {
+		writeAPIError(w, r, http.StatusBadRequest, CodeBadRequest, "evidence query is invalid", nil, false)
+		return
+	}
+	items, state, err := h.service.ListMajorEvidence(r.Context(), principalFromAuth(identity), joinrequests.MajorEvidenceListQuery{Page: page, Limit: limit})
 	if err != nil {
 		h.writeServiceError(w, r, err)
 		return
@@ -151,8 +162,8 @@ func (h *JoinRequestHandlers) listMajorEvidence(w http.ResponseWriter, r *http.R
 		h.writeServiceError(w, r, err)
 		return
 	}
-	mapped := make([]evidenceSummaryDTO, len(items))
-	for index, item := range items {
+	mapped := make([]evidenceSummaryDTO, len(items.Items))
+	for index, item := range items.Items {
 		mapped[index] = evidenceSummaryDTO{EnrollmentYear: item.EnrollmentYear, MajorCode: item.MajorCode, TotalSamples: item.TotalSamples, MajorCounts: item.MajorCounts}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -160,9 +171,9 @@ func (h *JoinRequestHandlers) listMajorEvidence(w http.ResponseWriter, r *http.R
 		"rule": automaticRuleConfigurationDTO{
 			StudentIDLength: rule.StudentIDLength, EnrollmentYearOffset: rule.EnrollmentYearOffset,
 			EnrollmentYearLength: rule.EnrollmentYearLength, MajorCodeOffset: rule.MajorCodeOffset,
-			MajorCodeLength: rule.MajorCodeLength, CurrentYear: rule.CurrentYear, MinimumSamples: rule.MinimumSamples,
+			MajorCodeLength: rule.MajorCodeLength, CurrentYear: rule.CurrentYear, MinimumSamples: rule.MinimumSamples, ConflictThresholdPct: rule.ConflictThresholdPct,
 		},
-		"items": mapped,
+		"items": mapped, "has_more": items.HasMore, "total_count": items.TotalCount,
 	})
 }
 

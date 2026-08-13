@@ -46,7 +46,7 @@ type Store interface {
 	RecoverExpiredDecisions(ctx context.Context, expiredBefore time.Time, limit int) ([]Request, error)
 	GetAutomaticRuleState(ctx context.Context) (RuleState, error)
 	GetMajorEvidence(ctx context.Context, enrollmentYear, majorCode string) (MajorEvidence, error)
-	ListMajorEvidence(ctx context.Context) ([]EvidenceSummary, RuleState, error)
+	ListMajorEvidence(ctx context.Context, query MajorEvidenceListQuery) (Page[EvidenceSummary], RuleState, error)
 	ListMajorEvidenceSamples(ctx context.Context, query EvidenceListQuery) (Page[EvidenceSample], error)
 	UpdateMajorEvidenceSample(ctx context.Context, mutation EvidenceSampleMutation) (EvidenceSample, error)
 	RebuildMajorEvidence(ctx context.Context, mutation EvidenceRebuildMutation) (EvidenceRebuildResult, error)
@@ -519,7 +519,7 @@ func (s *Service) scheduleEvidenceIndex(requestID string) {
 func (s *Service) PrepareAutomaticReview(ctx context.Context) error {
 	mutation := MutationContext{
 		Actor:   audit.Actor{Type: audit.ActorSystem, DisplayName: "automatic_review_bootstrap"},
-		Request: auth.MutationContext{RequestID: "automatic-review-v2-bootstrap"}, OccurredAt: s.now().UTC(),
+		Request: auth.MutationContext{RequestID: "automatic-review-v3-bootstrap"}, OccurredAt: s.now().UTC(),
 	}
 	if _, err := s.store.RebuildMajorEvidence(ctx, EvidenceRebuildMutation{Context: mutation}); err != nil {
 		return fmt.Errorf("prepare automatic review evidence: %w", err)

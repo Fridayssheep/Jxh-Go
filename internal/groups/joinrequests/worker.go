@@ -159,9 +159,6 @@ func (s *Service) automaticDecision(ctx context.Context, request Request, policy
 		review.Outcome, review.ReasonCode, review.Reason = ReviewRejected, code, reason
 		return ActionReject, review, policy.AutoReject, nil
 	}
-	if !request.AIParse.Fields.Valid {
-		return reject("applicant_fields_invalid", "AI 提取的姓名、学号或专业不完整，无法通过自动校验。")
-	}
 	if !review.StudentID.LengthValid {
 		return reject("student_id_length_invalid", "学号长度必须为 12 位。")
 	}
@@ -189,16 +186,21 @@ func (s *Service) automaticDecision(ctx context.Context, request Request, policy
 		// all equivalence and conflict decisions use one consistent policy.
 		rosterMajor = strings.TrimSpace(roster.Major)
 	}
+	if !request.AIParse.Fields.Valid {
+		review.Outcome, review.ReasonCode, review.Reason = ReviewDependencyPending, "applicant_fields_uncertain", "AI 未能完整提取姓名、学号或专业，申请保留给人工处理，不执行自动拒绝。"
+		return "", review, false, nil
+	}
 	evidence, err := s.store.GetMajorEvidence(ctx, review.StudentID.EnrollmentYear, review.StudentID.MajorCode)
 	if err != nil {
 		review.Outcome, review.ReasonCode, review.Reason = ReviewDependencyPending, "evidence_unavailable", "专业代码证据库暂时不可用，等待重试。"
 		return "", review, false, fmt.Errorf("load major code evidence: %w", ErrDependencyUnavailable)
 	}
 	review.Evidence = &evidence
-	if evidence.TotalSamples < MinimumEvidenceSamples {
-		judgement := MajorCodeJudgement{Decision: MajorCodeUncertain, Confidence: ConfidenceLow, Reason: fmt.Sprintf("同届该专业代码仅有 %d 条有效样本，少于最低要求 %d 条。", evidence.TotalSamples, MinimumEvidenceSamples)}
+	if evidence.TotalSamples < MinimumEvidenceSamples && rosterMajor == "" {
+		judgement := MajorCodeJudgement{Decision: MajorCodeUncertain, Confidence: ConfidenceLow, Reason: fmt.Sprintf("同届该专业代码仅有 %d 条有效样本，不足以构成冲突多数，证据校验放行。", evidence.TotalSamples)}
 		review.Judgement = &judgement
-		return reject("major_evidence_insufficient", judgement.Reason)
+		review.Outcome, review.ReasonCode, review.Reason = ReviewPassed, "major_evidence_not_blocking", judgement.Reason
+		return ActionApprove, review, policy.Enabled, nil
 	}
 	if s.majorCodeJudge == nil {
 		review.Outcome, review.ReasonCode, review.Reason = ReviewDependencyPending, "major_judge_unavailable", "AI 专业判断服务未配置，等待人工处理或服务恢复。"
@@ -215,15 +217,79 @@ func (s *Service) automaticDecision(ctx context.Context, request Request, policy
 		return "", review, false, fmt.Errorf("judge major code: %w", ErrDependencyUnavailable)
 	}
 	review.Judgement = &judgement
-	if judgement.Decision != MajorCodeMatch || judgement.Confidence != ConfidenceHigh {
-		if rosterMajor != "" && judgement.Decision == MajorCodeMismatch {
+	if rosterMajor != "" {
+		if judgement.Decision == MajorCodeMismatch && judgement.Confidence == ConfidenceHigh {
 			review.Roster.Status = RosterMajorMismatch
 			return reject("roster_major_mismatch", judgement.Reason)
 		}
-		return reject("major_code_mismatch", judgement.Reason)
+		if judgement.Decision != MajorCodeMatch || judgement.Confidence != ConfidenceHigh {
+			review.Outcome, review.ReasonCode, review.Reason = ReviewDependencyPending, "roster_major_uncertain", "AI 无法高置信确认申请专业与录取名单专业一致，保留人工处理。"
+			return "", review, false, nil
+		}
+		review.Outcome, review.ReasonCode, review.Reason = ReviewPassed, "roster_major_matched", judgement.Reason
+		return ActionApprove, review, policy.Enabled, nil
 	}
-	review.Outcome, review.ReasonCode, review.Reason = ReviewPassed, "automatic_review_passed", judgement.Reason
+	judgement, err = tallyMajorAssessments(evidence, judgement)
+	if err != nil {
+		review.Outcome, review.ReasonCode, review.Reason = ReviewDependencyPending, "major_judge_invalid", "AI 专业判断结果不完整，等待重试。"
+		return "", review, false, fmt.Errorf("judge major code: %w", ErrDependencyUnavailable)
+	}
+	review.Judgement = &judgement
+	if hasRejectableMajorityConflict(evidence.TotalSamples, judgement.ConflictingSamples) {
+		reason := fmt.Sprintf("%s（明确冲突 %d/%d 条，严格超过半数。）", judgement.Reason, judgement.ConflictingSamples, evidence.TotalSamples)
+		return reject("major_code_majority_conflict", reason)
+	}
+	reason := fmt.Sprintf("%s（明确冲突 %d/%d 条，未超过半数。）", judgement.Reason, judgement.ConflictingSamples, evidence.TotalSamples)
+	review.Outcome, review.ReasonCode, review.Reason = ReviewPassed, "automatic_review_passed", reason
 	return ActionApprove, review, policy.Enabled, nil
+}
+
+func hasRejectableMajorityConflict(totalSamples, conflictingSamples uint64) bool {
+	return totalSamples >= MinimumEvidenceSamples && conflictingSamples > totalSamples/2
+}
+
+func tallyMajorAssessments(evidence MajorEvidence, judgement MajorCodeJudgement) (MajorCodeJudgement, error) {
+	if len(judgement.Assessments) != len(evidence.MajorCounts) {
+		return MajorCodeJudgement{}, ErrInvalidData
+	}
+	counts := make(map[string]uint64, len(evidence.MajorCounts))
+	judgement.MatchingSamples = 0
+	judgement.ConflictingSamples = 0
+	judgement.UncertainSamples = 0
+	for _, item := range evidence.MajorCounts {
+		if item.Major == "" || item.Count == 0 {
+			return MajorCodeJudgement{}, ErrInvalidData
+		}
+		if _, exists := counts[item.Major]; exists {
+			return MajorCodeJudgement{}, ErrInvalidData
+		}
+		counts[item.Major] = item.Count
+	}
+	seen := make(map[string]struct{}, len(judgement.Assessments))
+	for _, assessment := range judgement.Assessments {
+		count, exists := counts[assessment.Major]
+		if !exists {
+			return MajorCodeJudgement{}, ErrInvalidData
+		}
+		if _, duplicate := seen[assessment.Major]; duplicate {
+			return MajorCodeJudgement{}, ErrInvalidData
+		}
+		seen[assessment.Major] = struct{}{}
+		switch assessment.Relation {
+		case MajorAssessmentMatch:
+			judgement.MatchingSamples += count
+		case MajorAssessmentConflict:
+			judgement.ConflictingSamples += count
+		case MajorAssessmentUncertain:
+			judgement.UncertainSamples += count
+		default:
+			return MajorCodeJudgement{}, ErrInvalidData
+		}
+	}
+	if judgement.MatchingSamples+judgement.ConflictingSamples+judgement.UncertainSamples != evidence.TotalSamples {
+		return MajorCodeJudgement{}, ErrInvalidData
+	}
+	return judgement, nil
 }
 
 func automaticDecisionKey(requestID string, requestVersion, ruleVersion uint64, action Action) string {

@@ -707,10 +707,6 @@ INSERT INTO `schema_migrations` (`version`, `name`, `applied_at`)
 VALUES (2, '002_join_approval_v2.sql', CURRENT_TIMESTAMP(3));
 INSERT INTO `schema_migrations` (`version`, `name`, `applied_at`)
 VALUES (3, '003_join_approval_v3.sql', CURRENT_TIMESTAMP(3));
-INSERT INTO `schema_migrations` (`version`, `name`, `applied_at`)
-VALUES (13, '013_join_approval_v2_compat.sql', CURRENT_TIMESTAMP(3));
-INSERT INTO `schema_migrations` (`version`, `name`, `applied_at`)
-VALUES (14, '014_join_approval_v3_compat.sql', CURRENT_TIMESTAMP(3));
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
 
 /*!40101 SET SQL_MODE=@OLD_SQL_MODE */;

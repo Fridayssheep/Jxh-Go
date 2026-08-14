@@ -11,7 +11,6 @@
 ### 新增
 
 - 新增全局私聊关键词回复开关，支持通过管理 API 和设置页面控制私聊知识库回复；私聊消息复用安全的文本、图片和文件发送能力。
-- 新增数据库兼容迁移 `013_join_approval_v2_compat` 和 `014_join_approval_v3_compat`，兼容已有迁移版本占用的部署；迁移器同时兼容历史 `schema_migrations` 表是否包含 `checksum` 列。
 
 ### 变更
 
@@ -28,7 +27,7 @@
 
 ### 升级说明
 
-- 升级前请按现有部署流程备份 MySQL；启动新版服务时会自动执行 `013_join_approval_v2_compat` 和 `014_join_approval_v3_compat` 迁移。
+- 数据库需要以当前 `deploy/mysql/init/001_schema.sql` 初始化；旧迁移链不再提供自动兼容。
 - 前端与后端需配套升级，以使用全局私聊关键词回复设置。
 
 ## [v0.3-beta] - 2026-08-08

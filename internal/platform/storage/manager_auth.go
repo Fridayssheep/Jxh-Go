@@ -497,7 +497,7 @@ func (s *Store) CreateAdminUser(ctx context.Context, mutation auth.CreateUserMut
 	}
 	var created auth.User
 	err = managerTransaction(db, "create admin user", func(tx *gorm.DB) error {
-		userID, err := newManagerAuthID("usr_")
+		userID, err := newManagerAdminUserID()
 		if err != nil {
 			return err
 		}
@@ -606,6 +606,9 @@ func (s *Store) UpdateAdminUser(ctx context.Context, mutation auth.UpdateUserMut
 		if !found {
 			return auth.ErrAdminUserNotFound
 		}
+		if auth.IsDeploymentAdminUserID(row.UserID) {
+			return auth.ErrProtectedDeploymentAdmin
+		}
 		if row.Revision != mutation.ExpectedRevision {
 			return auth.ErrAdminRevisionConflict
 		}
@@ -695,6 +698,9 @@ func (s *Store) ResetAdminUserPassword(ctx context.Context, mutation auth.ResetP
 		}
 		if !found {
 			return auth.ErrAdminUserNotFound
+		}
+		if auth.IsDeploymentAdminUserID(row.UserID) {
+			return auth.ErrProtectedDeploymentAdmin
 		}
 		if row.Revision != mutation.ExpectedRevision {
 			return auth.ErrAdminRevisionConflict
@@ -789,6 +795,9 @@ func (s *Store) revokeManagerSessions(ctx context.Context, mutation auth.RevokeS
 			if !found {
 				return auth.ErrAdminUserNotFound
 			}
+			if auth.IsDeploymentAdminUserID(user.UserID) {
+				return auth.ErrProtectedDeploymentAdmin
+			}
 			result := tx.Model(&managerAdminSession{}).Where("user_id = ? AND status = ?", user.UserID, auth.SessionStatusActive).
 				Updates(map[string]any{"status": auth.SessionStatusRevoked, "revoked_at": at, "revoked_reason": "admin_revoke_user"})
 			if result.Error != nil {
@@ -803,6 +812,9 @@ func (s *Store) revokeManagerSessions(ctx context.Context, mutation auth.RevokeS
 			}
 			if !found {
 				return auth.ErrAdminSessionNotFound
+			}
+			if auth.IsDeploymentAdminUserID(session.UserID) {
+				return auth.ErrProtectedDeploymentAdmin
 			}
 			count := int64(0)
 			if session.Status == auth.SessionStatusActive {
@@ -1025,6 +1037,7 @@ func publicManagerError(err error) bool {
 		auth.ErrInvalidCredentials, auth.ErrUnauthenticated, auth.ErrInvalidAdminInput,
 		auth.ErrAdminUserNotFound, auth.ErrAdminSessionNotFound, auth.ErrAdminRevisionConflict,
 		auth.ErrLastSuperAdmin, auth.ErrAdminIdentityConflict, auth.ErrAdminIdempotencyReuse,
+		auth.ErrProtectedDeploymentAdmin,
 		idempotency.ErrKeyReused,
 	} {
 		if errors.Is(err, target) {
@@ -1054,6 +1067,20 @@ func newManagerAuthID(prefix string) (string, error) {
 		return "", managerFailure("generate manager identifier", err)
 	}
 	return prefix + hex.EncodeToString(random[:]), nil
+}
+
+func newManagerAdminUserID() (string, error) {
+	const maxAttempts = 4
+	for range maxAttempts {
+		userID, err := newManagerAuthID("usr_")
+		if err != nil {
+			return "", err
+		}
+		if !auth.IsDeploymentAdminUserID(userID) {
+			return userID, nil
+		}
+	}
+	return "", managerFailure("generate unreserved administrator identifier", nil)
 }
 
 func managerAuditIDForReservation(id uint64) string { return "aud_i_" + strconv.FormatUint(id, 10) }

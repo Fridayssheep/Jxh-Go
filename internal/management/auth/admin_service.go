@@ -15,14 +15,15 @@ import (
 )
 
 var (
-	ErrAdminForbidden        = errors.New("admin operation forbidden")
-	ErrInvalidAdminInput     = errors.New("invalid admin input")
-	ErrAdminUserNotFound     = errors.New("admin user not found")
-	ErrAdminSessionNotFound  = errors.New("admin session not found")
-	ErrAdminRevisionConflict = errors.New("admin user revision conflict")
-	ErrLastSuperAdmin        = errors.New("cannot modify the last enabled super admin")
-	ErrAdminIdentityConflict = errors.New("admin identity conflict")
-	ErrAdminIdempotencyReuse = errors.New("admin idempotency key reused")
+	ErrAdminForbidden           = errors.New("admin operation forbidden")
+	ErrInvalidAdminInput        = errors.New("invalid admin input")
+	ErrAdminUserNotFound        = errors.New("admin user not found")
+	ErrAdminSessionNotFound     = errors.New("admin session not found")
+	ErrAdminRevisionConflict    = errors.New("admin user revision conflict")
+	ErrLastSuperAdmin           = errors.New("cannot modify the last enabled super admin")
+	ErrAdminIdentityConflict    = errors.New("admin identity conflict")
+	ErrAdminIdempotencyReuse    = errors.New("admin idempotency key reused")
+	ErrProtectedDeploymentAdmin = errors.New("deployment administrator is protected")
 )
 
 var adminUsernamePattern = regexp.MustCompile(`^[a-z][a-z0-9_.-]{2,31}$`)
@@ -236,6 +237,9 @@ func (s *AdminService) UpdateUser(ctx context.Context, principal Principal, user
 	if !validAdminText(userID, 256) || expectedRevision == 0 || !validUserPatch(patch) || !validMutationContext(request) {
 		return User{}, ErrInvalidAdminInput
 	}
+	if IsDeploymentAdminUserID(userID) {
+		return User{}, ErrProtectedDeploymentAdmin
+	}
 	user, err := s.store.UpdateAdminUser(ctx, UpdateUserMutation{
 		Actor: principal, Context: request, UserID: userID, ExpectedRevision: expectedRevision,
 		Patch: cloneUserPatch(patch), OccurredAt: s.now(),
@@ -254,6 +258,9 @@ func (s *AdminService) ResetPassword(ctx context.Context, principal Principal, u
 	if !validAdminText(userID, 256) || expectedRevision == 0 || !validPassword(newPassword) ||
 		!validIdempotencyKey(idempotencyKey) || !validMutationContext(mutationContext) {
 		return PasswordResetResult{}, ErrInvalidAdminInput
+	}
+	if IsDeploymentAdminUserID(userID) {
+		return PasswordResetResult{}, ErrProtectedDeploymentAdmin
 	}
 	requestHash := s.passwordResetRequestHash(principal.UserID, userID, expectedRevision, newPassword)
 	password := []byte(newPassword)
@@ -279,6 +286,9 @@ func (s *AdminService) RevokeUserSessions(ctx context.Context, principal Princip
 	}
 	if !validAdminText(userID, 256) || !validIdempotencyKey(idempotencyKey) || !validMutationContext(request) {
 		return SessionRevokeResult{}, ErrInvalidAdminInput
+	}
+	if IsDeploymentAdminUserID(userID) {
+		return SessionRevokeResult{}, ErrProtectedDeploymentAdmin
 	}
 	result, err := s.store.RevokeAdminUserSessions(ctx, RevokeSessionsMutation{
 		Actor: principal, Context: request, UserID: userID, IdempotencyKey: idempotencyKey, OccurredAt: s.now(),

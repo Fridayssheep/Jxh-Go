@@ -10,6 +10,12 @@ const (
 	RoleObserver   Role = "observer"
 )
 
+const DeploymentAdminUserID = "usr_00000000000000000000000000000000"
+
+func IsDeploymentAdminUserID(userID string) bool {
+	return userID == DeploymentAdminUserID
+}
+
 type Permission string
 
 const (

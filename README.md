@@ -87,7 +87,7 @@ printf '%s\n' 'replace-with-a-strong-password' | docker compose exec -T bot \
   -username admin -display-name 管理员 -password-stdin
 ```
 
-密码不会作为 `jxh-admin-bootstrap` 的命令参数传入；示例中的明文只作占位，生产部署应从不回显的密钥输入或 secret 管理器写入标准输入。创建成功后该命令会拒绝再次引导，后续账号统一由管理 API 创建。
+密码不会作为 `jxh-admin-bootstrap` 的命令参数传入；示例中的明文只作占位，生产部署应从不回显的密钥输入或 secret 管理器写入标准输入。首次引导固定创建部署管理员 `usr_00000000000000000000000000000000`；该账号只能自行修改密码，不能通过管理员接口被编辑、代重置密码、禁用、降级或撤销会话。创建成功后该命令会拒绝再次引导，后续账号统一由管理 API 创建。
 
 本地 HTTP 使用 `.env.example` 中的默认组合：
 

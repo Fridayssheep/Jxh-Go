@@ -21,7 +21,7 @@ func (s *Store) CreateFirstSuperAdmin(ctx context.Context, admin auth.BootstrapA
 	if err != nil {
 		return auth.User{}, false, err
 	}
-	if admin.User.ID != "" || admin.User.Username == "" || admin.User.DisplayName == "" ||
+	if admin.User.ID != auth.DeploymentAdminUserID || admin.User.Username == "" || admin.User.DisplayName == "" ||
 		admin.User.Role != auth.RoleSuperAdmin || !admin.User.Enabled || admin.User.Version != 1 || admin.PasswordHash == "" {
 		return auth.User{}, false, managerFailure("validate administrator bootstrap", nil)
 	}
@@ -46,17 +46,13 @@ func (s *Store) CreateFirstSuperAdmin(ctx context.Context, admin auth.BootstrapA
 			return result.Error
 		}
 
-		userID, err := newManagerAuthID("usr_")
-		if err != nil {
-			return err
-		}
 		auditID, err := newManagerAuthID("aud_")
 		if err != nil {
 			return err
 		}
 		now := normalizedManagerTime(time.Now())
 		row := managerAdminUser{
-			UserID: userID, Username: admin.User.Username, DisplayName: admin.User.DisplayName,
+			UserID: admin.User.ID, Username: admin.User.Username, DisplayName: admin.User.DisplayName,
 			PasswordHash: admin.PasswordHash, Role: auth.RoleSuperAdmin, Enabled: true,
 			Revision: 1, CreatedAt: now, UpdatedAt: now,
 		}

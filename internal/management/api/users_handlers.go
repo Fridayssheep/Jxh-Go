@@ -316,6 +316,8 @@ func (h *UsersHandlers) publishRevocation(result auth.SessionRevokeResult) {
 
 func (h *UsersHandlers) writeServiceError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, auth.ErrProtectedDeploymentAdmin):
+		writeAPIError(w, r, http.StatusForbidden, CodeProtectedDeploymentAdmin, "部署管理员账号受保护，不能执行此操作", nil, false)
 	case errors.Is(err, auth.ErrAdminForbidden):
 		writeAPIError(w, r, http.StatusForbidden, CodeForbidden, "没有管理账号或会话的权限", nil, false)
 	case errors.Is(err, auth.ErrInvalidAdminInput):

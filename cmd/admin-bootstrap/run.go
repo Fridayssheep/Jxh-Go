@@ -107,6 +107,7 @@ func runWithDeps(
 	}
 	admin := bootstrapAdmin{
 		User: auth.User{
+			ID:          auth.DeploymentAdminUserID,
 			Username:    *username,
 			DisplayName: *displayName,
 			Role:        auth.RoleSuperAdmin,
@@ -189,7 +190,8 @@ func validPassword(password []byte) bool {
 }
 
 func validCreatedAdmin(created, requested auth.User) bool {
-	return created.ID != "" && len(created.ID) <= maxBootstrapIDBytes && utf8.ValidString(created.ID) &&
+	return created.ID == auth.DeploymentAdminUserID && created.ID == requested.ID &&
+		len(created.ID) <= maxBootstrapIDBytes && utf8.ValidString(created.ID) &&
 		!strings.ContainsAny(created.ID, "\x00\r\n\t") &&
 		created.Username == requested.Username && created.DisplayName == requested.DisplayName &&
 		created.Role == auth.RoleSuperAdmin && created.Enabled && created.Version == 1

@@ -245,8 +245,11 @@ type BeginMutation struct {
 	ProcessingExpiresAt time.Time
 	PolicyRevision      *uint64
 	RuleVersion         *uint64
-	FieldSnapshots      map[string]ApplicantFields
-	ReviewSnapshots     map[string]AutomaticReview
+	// ExpectedEvidence is checked atomically while an automatic decision is
+	// reserved. A mismatch must not create a processing attempt.
+	ExpectedEvidence *MajorEvidence
+	FieldSnapshots   map[string]ApplicantFields
+	ReviewSnapshots  map[string]AutomaticReview
 }
 
 type ReservedItem struct {

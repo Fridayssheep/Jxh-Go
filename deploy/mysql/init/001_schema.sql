@@ -451,7 +451,7 @@ CREATE TABLE `knowledge_trigger_logs` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT,
   `source_key` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT 'WPS 词条稳定键',
   `trigger_type` varchar(32) NOT NULL COMMENT 'keyword_reply 或 ai_retrieval',
-  `group_id` bigint NOT NULL COMMENT '触发所在 QQ 群',
+  `group_id` bigint NOT NULL COMMENT '触发所在 QQ 群；0 表示私聊',
   `triggered_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (`id`),
   KEY `idx_trigger_stats` (`triggered_at`,`source_key`,`trigger_type`)
@@ -707,6 +707,10 @@ INSERT INTO `schema_migrations` (`version`, `name`, `applied_at`)
 VALUES (2, '002_join_approval_v2.sql', CURRENT_TIMESTAMP(3));
 INSERT INTO `schema_migrations` (`version`, `name`, `applied_at`)
 VALUES (3, '003_join_approval_v3.sql', CURRENT_TIMESTAMP(3));
+INSERT INTO `schema_migrations` (`version`, `name`, `applied_at`)
+VALUES (13, '013_join_approval_v2_compat.sql', CURRENT_TIMESTAMP(3));
+INSERT INTO `schema_migrations` (`version`, `name`, `applied_at`)
+VALUES (14, '014_join_approval_v3_compat.sql', CURRENT_TIMESTAMP(3));
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
 
 /*!40101 SET SQL_MODE=@OLD_SQL_MODE */;

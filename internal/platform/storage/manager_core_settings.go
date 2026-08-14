@@ -33,19 +33,25 @@ type managerJoinRequestSettingsDocument struct {
 	AutoRejectReason *string `json:"auto_reject_reason,omitempty"`
 }
 
+type managerPrivateMessageSettingsDocument struct {
+	KeywordReplyEnabled *bool `json:"keyword_reply_enabled,omitempty"`
+}
+
 type managerSettingsDocument struct {
-	KeywordReply  *managerBasicSettingsDocument       `json:"keyword_reply,omitempty"`
-	AIQA          *managerBasicSettingsDocument       `json:"ai_qa,omitempty"`
-	Quote         *managerBasicSettingsDocument       `json:"quote,omitempty"`
-	LinkCleaner   *managerBasicSettingsDocument       `json:"link_cleaner,omitempty"`
-	Welcome       *managerWelcomeSettingsDocument     `json:"welcome,omitempty"`
-	CustomCommand *managerBasicSettingsDocument       `json:"custom_commands,omitempty"`
-	JoinRequests  *managerJoinRequestSettingsDocument `json:"join_requests,omitempty"`
+	KeywordReply    *managerBasicSettingsDocument          `json:"keyword_reply,omitempty"`
+	AIQA            *managerBasicSettingsDocument          `json:"ai_qa,omitempty"`
+	Quote           *managerBasicSettingsDocument          `json:"quote,omitempty"`
+	LinkCleaner     *managerBasicSettingsDocument          `json:"link_cleaner,omitempty"`
+	Welcome         *managerWelcomeSettingsDocument        `json:"welcome,omitempty"`
+	CustomCommand   *managerBasicSettingsDocument          `json:"custom_commands,omitempty"`
+	JoinRequests    *managerJoinRequestSettingsDocument    `json:"join_requests,omitempty"`
+	PrivateMessages *managerPrivateMessageSettingsDocument `json:"private_messages,omitempty"`
 }
 
 type managerGlobalSettings struct {
-	Features     settings.Features
-	JoinRequests settings.JoinRequestSettings
+	Features        settings.Features
+	JoinRequests    settings.JoinRequestSettings
+	PrivateMessages settings.PrivateMessageSettings
 }
 
 func (s *Store) GetGlobalSettings(ctx context.Context) (settings.Global, error) {
@@ -390,7 +396,7 @@ func managerActiveGroupExists(tx *gorm.DB, groupID int64, lock bool) (bool, erro
 
 func managerGlobalFromSetting(model managerFeatureSetting, value managerGlobalSettings) settings.Global {
 	return settings.Global{
-		Features: value.Features, JoinRequests: value.JoinRequests,
+		Features: value.Features, JoinRequests: value.JoinRequests, PrivateMessages: value.PrivateMessages,
 		Version: model.Revision, UpdatedAt: model.UpdatedAt.UTC(), UpdatedBy: managerSettingActor(model),
 	}
 }
@@ -484,7 +490,14 @@ func decodeManagerGlobalSettings(raw []byte) (managerGlobalSettings, error) {
 		}
 		joinRequests.AutoRejectReason = *document.JoinRequests.AutoRejectReason
 	}
-	return managerGlobalSettings{Features: features, JoinRequests: joinRequests}, nil
+	privateMessages := settings.DefaultPrivateMessageSettings()
+	if document.PrivateMessages != nil {
+		if document.PrivateMessages.KeywordReplyEnabled == nil {
+			return managerGlobalSettings{}, errManagerInvalidState
+		}
+		privateMessages.KeywordReplyEnabled = *document.PrivateMessages.KeywordReplyEnabled
+	}
+	return managerGlobalSettings{Features: features, JoinRequests: joinRequests, PrivateMessages: privateMessages}, nil
 }
 
 func validManagerAutoRejectReason(value string) bool {
@@ -557,6 +570,9 @@ func encodeManagerGlobalSettingsDocument(value managerGlobalSettings) managerSet
 	document.JoinRequests = &managerJoinRequestSettingsDocument{
 		AutoRejectReason: stringPointer(value.JoinRequests.AutoRejectReason),
 	}
+	document.PrivateMessages = &managerPrivateMessageSettingsDocument{
+		KeywordReplyEnabled: cloneManagerBool(&value.PrivateMessages.KeywordReplyEnabled),
+	}
 	return document
 }
 
@@ -626,6 +642,9 @@ func applyManagerGlobalSettingsPatch(value managerGlobalSettings, patch settings
 	value.Features = applyManagerGlobalPatch(value.Features, patch)
 	if patch.JoinRequests.Set && patch.JoinRequests.Value.AutoRejectReason.Set {
 		value.JoinRequests.AutoRejectReason = patch.JoinRequests.Value.AutoRejectReason.Value
+	}
+	if patch.PrivateMessages.Set && patch.PrivateMessages.Value.KeywordReplyEnabled.Set {
+		value.PrivateMessages.KeywordReplyEnabled = patch.PrivateMessages.Value.KeywordReplyEnabled.Value
 	}
 	return value
 }

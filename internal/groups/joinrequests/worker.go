@@ -76,6 +76,12 @@ func (s *Service) ProcessAutoApprovals(ctx context.Context) error {
 		if action == ActionReject {
 			actorName = "automatic_join_rejection"
 		}
+		var expectedEvidence *MajorEvidence
+		if review.Evidence != nil {
+			cloned := *review.Evidence
+			cloned.MajorCounts = append([]MajorCount(nil), review.Evidence.MajorCounts...)
+			expectedEvidence = &cloned
+		}
 		reservation, err := s.store.BeginDecisions(ctx, BeginMutation{
 			Context: MutationContext{
 				Actor:   audit.Actor{Type: audit.ActorSystem, DisplayName: actorName},
@@ -84,8 +90,9 @@ func (s *Service) ProcessAutoApprovals(ctx context.Context) error {
 			GroupID: request.Group.ID, Items: []VersionedRequest{{ID: request.ID, Version: request.Version}},
 			Action: action, Source: SourceAutomatic, Reason: &decisionReason, IdempotencyKey: key,
 			ProcessingExpiresAt: startedAt.Add(s.processingLease), PolicyRevision: &policyRevision, RuleVersion: &ruleVersion,
-			FieldSnapshots:  map[string]ApplicantFields{request.ID: fields},
-			ReviewSnapshots: map[string]AutomaticReview{request.ID: review},
+			ExpectedEvidence: expectedEvidence,
+			FieldSnapshots:   map[string]ApplicantFields{request.ID: fields},
+			ReviewSnapshots:  map[string]AutomaticReview{request.ID: review},
 		})
 		if err != nil {
 			if errors.Is(err, ErrConflict) || errors.Is(err, ErrIdempotencyConflict) {
@@ -109,16 +116,6 @@ func (s *Service) ProcessAutoApprovals(ctx context.Context) error {
 		if !validReservedItem(item, request.ID, action) {
 			processErrors = append(processErrors, ErrInvalidData)
 			continue
-		}
-		// Verify evidence version hasn't changed since the review was performed.
-		// If evidence was rebuilt between review and reservation, the decision may be based on stale data.
-		if review.Evidence != nil {
-			currentEvidence, err := s.store.GetMajorEvidence(ctx, review.StudentID.EnrollmentYear, review.StudentID.MajorCode)
-			if err == nil && currentEvidence.Version != review.Evidence.Version {
-				// Evidence version changed - abort this decision and let it be retried with fresh evidence
-				processErrors = append(processErrors, fmt.Errorf("evidence version changed (had %d, now %d) - decision aborted for retry", review.Evidence.Version, currentEvidence.Version))
-				continue
-			}
 		}
 		if _, err := s.execute(ctx, item, externalReason); err != nil &&
 			!errors.Is(err, ErrExternalFailure) && !errors.Is(err, ErrDependencyUnavailable) {
@@ -190,7 +187,7 @@ func (s *Service) automaticDecision(ctx context.Context, request Request, policy
 			review.Roster.Status = RosterNotFound
 			return reject("student_not_in_roster", "当前录取名单中未找到该学号。")
 		}
-		review.Roster.Status = RosterFound
+		review.Roster.Status = RosterMatched
 		// A roster major is authoritative context for the AI, not a backend string-matching
 		// decision. Even textually equal names are passed through the same semantic judge so
 		// all equivalence and conflict decisions use one consistent policy.
@@ -244,7 +241,7 @@ func (s *Service) automaticDecision(ctx context.Context, request Request, policy
 	judgement, err = tallyMajorAssessments(evidence, judgement)
 	if err != nil {
 		review.Outcome, review.ReasonCode, review.Reason = ReviewDependencyPending, "major_judge_invalid", "AI 专业判断结果不完整，等待重试。"
-		return "", review, false, fmt.Errorf("judge major code: %w", ErrDependencyUnavailable)
+		return "", review, false, fmt.Errorf("validate major code judgement: %w", err)
 	}
 	review.Judgement = &judgement
 	if hasRejectableMajorityConflict(evidence.TotalSamples, judgement.ConflictingSamples) {

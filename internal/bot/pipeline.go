@@ -25,6 +25,9 @@ type Sender interface {
 	SendGroupText(ctx context.Context, groupID int64, text string) error
 	SendGroupMessage(ctx context.Context, groupID int64, message message.Chain) error
 	SendGroupFile(ctx context.Context, groupID int64, source, name string) error
+	SendPrivateText(ctx context.Context, userID int64, text string) error
+	SendPrivateMessage(ctx context.Context, userID int64, message message.Chain) error
+	SendPrivateFile(ctx context.Context, userID int64, source, name string) error
 	GetQuoteMessages(ctx context.Context, groupID int64, ref ReplyRef, count int) ([]QuotedMessage, error)
 	ResolveImage(ctx context.Context, file string) (string, error)
 	SetGroupBan(ctx context.Context, groupID, userID int64, duration time.Duration) error
@@ -122,6 +125,13 @@ type GroupMessage struct {
 	Segments   message.Chain
 }
 
+type PrivateMessage struct {
+	UserID int64
+	SelfID int64
+	Text   string
+	IsSelf bool
+}
+
 func NewPipeline(opts Options) *Pipeline {
 	pipeline := &Pipeline{
 		knowledge:            opts.Knowledge,
@@ -189,44 +199,73 @@ func (p *Pipeline) HandleGroupMessage(ctx context.Context, msg GroupMessage) err
 		return nil
 	}
 	if p.knowledge != nil && p.featureEnabled(msg.GroupID, settings.FeatureKeywordReply) {
-		if conflict, ok := p.knowledge.LookupConflict(text); ok {
-			startedAt := time.Now()
-			err := sender.SendGroupText(ctx, msg.GroupID, formatKnowledgeConflictReply(conflict))
-			result := telemetry.ResultParseFailed
-			if err != nil {
-				result = telemetry.ResultFailed
-			}
-			p.recordTelemetry(telemetry.Observation{
-				Kind: telemetry.EventKeywordReply, GroupID: msg.GroupID, UserID: msg.UserID,
-				FeatureKey: string(settings.FeatureKeywordReply), Result: result, Duration: time.Since(startedAt),
-			})
-			return err
-		}
-		if entry, ok := p.knowledge.Lookup(text); ok {
-			startedAt := time.Now()
-			if err := sendKeywordReply(ctx, sender, msg.GroupID, entry.SourceKey, entry.Answer); err != nil {
-				p.recordTelemetry(telemetry.Observation{
-					Kind: telemetry.EventKeywordReply, GroupID: msg.GroupID, UserID: msg.UserID,
-					FeatureKey: string(settings.FeatureKeywordReply), Result: telemetry.ResultFailed,
-					Duration: time.Since(startedAt), KnowledgeKey: entry.SourceKey,
-				})
-				return err
-			}
-			p.recordTelemetry(telemetry.Observation{
-				Kind: telemetry.EventKeywordReply, GroupID: msg.GroupID, UserID: msg.UserID,
-				FeatureKey: string(settings.FeatureKeywordReply), Result: telemetry.ResultSuccess,
-				Duration: time.Since(startedAt), KnowledgeKey: entry.SourceKey,
-			})
-			if p.stats != nil {
-				if err := p.stats.RecordKeywordReply(ctx, entry.SourceKey, msg.GroupID); err != nil {
-					// 统计是附加能力，失败时不能阻断原本的关键词回复。
-					log.Printf("record keyword reply trigger failed: %v", err)
-				}
-			}
-			return nil
-		}
+		_, err := p.handleKeywordReply(ctx, text, msg.UserID, msg.GroupID, groupKeywordReplyTarget{sender: sender, groupID: msg.GroupID})
+		return err
 	}
 	return nil
+}
+
+// HandlePrivateMessage intentionally exposes only exact keyword replies. Private
+// messages do not enter the group command, AI, link-cleaning, quote, or custom
+// command pipelines.
+func (p *Pipeline) HandlePrivateMessage(ctx context.Context, msg PrivateMessage) error {
+	sender := p.currentSender()
+	if sender == nil || msg.IsSelf || msg.UserID <= 0 {
+		return nil
+	}
+	text := strings.TrimSpace(msg.Text)
+	if text == "" || p.knowledge == nil || (p.settings != nil && !p.settings.PrivateKeywordReplyEnabled()) {
+		return nil
+	}
+	_, err := p.handleKeywordReply(ctx, text, msg.UserID, 0, privateKeywordReplyTarget{sender: sender, userID: msg.UserID})
+	return err
+}
+
+func (p *Pipeline) handleKeywordReply(
+	ctx context.Context,
+	text string,
+	userID int64,
+	statisticsGroupID int64,
+	target keywordReplyTarget,
+) (bool, error) {
+	if conflict, ok := p.knowledge.LookupConflict(text); ok {
+		startedAt := time.Now()
+		err := target.SendText(ctx, formatKnowledgeConflictReply(conflict))
+		result := telemetry.ResultParseFailed
+		if err != nil {
+			result = telemetry.ResultFailed
+		}
+		p.recordTelemetry(telemetry.Observation{
+			Kind: telemetry.EventKeywordReply, GroupID: statisticsGroupID, UserID: userID,
+			FeatureKey: string(settings.FeatureKeywordReply), Result: result, Duration: time.Since(startedAt),
+		})
+		return true, err
+	}
+	entry, ok := p.knowledge.Lookup(text)
+	if !ok {
+		return false, nil
+	}
+	startedAt := time.Now()
+	if err := sendKeywordReply(ctx, target, entry.SourceKey, entry.Answer); err != nil {
+		p.recordTelemetry(telemetry.Observation{
+			Kind: telemetry.EventKeywordReply, GroupID: statisticsGroupID, UserID: userID,
+			FeatureKey: string(settings.FeatureKeywordReply), Result: telemetry.ResultFailed,
+			Duration: time.Since(startedAt), KnowledgeKey: entry.SourceKey,
+		})
+		return true, err
+	}
+	p.recordTelemetry(telemetry.Observation{
+		Kind: telemetry.EventKeywordReply, GroupID: statisticsGroupID, UserID: userID,
+		FeatureKey: string(settings.FeatureKeywordReply), Result: telemetry.ResultSuccess,
+		Duration: time.Since(startedAt), KnowledgeKey: entry.SourceKey,
+	})
+	if p.stats != nil {
+		if err := p.stats.RecordKeywordReply(ctx, entry.SourceKey, statisticsGroupID); err != nil {
+			// 统计是附加能力，失败时不能阻断原本的关键词回复。
+			log.Printf("record keyword reply trigger failed: %v", err)
+		}
+	}
+	return true, nil
 }
 
 func formatKnowledgeConflictReply(conflict knowledge.ExactConflict) string {

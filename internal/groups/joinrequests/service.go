@@ -25,16 +25,16 @@ var (
 	ErrIdempotencyConflict   = errors.New("join request idempotency conflict")
 	ErrDependencyUnavailable = errors.New("join request dependency unavailable")
 	ErrExternalFailure       = errors.New("join request external action failed")
-	ErrPersistenceFailed     = errors.New("join request persistence failed") // External action succeeded but database persistence failed
+	ErrPersistenceFailed     = errors.New("join request persistence failed") // An external result could not be persisted
 
 	// Specific validation errors for better diagnostics
-	ErrAssessmentCountMismatch = errors.New("assessment count does not match evidence major count")
-	ErrEmptyMajorInEvidence    = errors.New("evidence contains empty major or zero count")
-	ErrDuplicateMajorInEvidence = errors.New("evidence contains duplicate major")
-	ErrAssessmentMajorNotFound = errors.New("assessment major not found in evidence")
+	ErrAssessmentCountMismatch    = errors.New("assessment count does not match evidence major count")
+	ErrEmptyMajorInEvidence       = errors.New("evidence contains empty major or zero count")
+	ErrDuplicateMajorInEvidence   = errors.New("evidence contains duplicate major")
+	ErrAssessmentMajorNotFound    = errors.New("assessment major not found in evidence")
 	ErrDuplicateMajorInAssessment = errors.New("assessment contains duplicate major")
-	ErrInvalidAssessmentRelation = errors.New("assessment contains invalid relation type")
-	ErrSampleCountMismatch      = errors.New("total assessed samples do not match evidence total")
+	ErrInvalidAssessmentRelation  = errors.New("assessment contains invalid relation type")
+	ErrSampleCountMismatch        = errors.New("total assessed samples do not match evidence total")
 )
 
 type Store interface {
@@ -475,9 +475,10 @@ func (s *Service) execute(ctx context.Context, item ReservedItem, reason string)
 	persistCancel()
 	if err != nil {
 		s.scheduleCompletionRetry(completion)
-		// Return ErrPersistenceFailed to signal that external action succeeded but persistence failed.
+		// Retain both the sentinel and the storage cause so callers can classify
+		// the response while operators still receive an actionable error.
 		// Frontend should poll status rather than retry the decision.
-		return DecisionResult{}, fmt.Errorf("complete join request decision: %w", ErrPersistenceFailed)
+		return DecisionResult{}, fmt.Errorf("complete join request decision: %w; persistence cause: %w", ErrPersistenceFailed, err)
 	}
 	if !validDecisionResult(result, item.Request.ID, item.Decision.ID, attemptStatus, decisionStatus) {
 		return DecisionResult{}, ErrInvalidData
@@ -566,7 +567,7 @@ func (s *Service) completeWithoutExternal(item ReservedItem, errorCode string) B
 
 // scheduleCompletionRetry retries persisting a decision completion in the background.
 // LIMITATION: This retry is in-memory only. If the service restarts before the retry succeeds,
-// the decision will be lost and the request will eventually be marked as 'unknown' after 1 minute.
+// the decision will eventually be marked as 'unknown' after 1 minute.
 // TODO: Persist retry queue to database to survive restarts.
 func (s *Service) scheduleCompletionRetry(completion CompletionMutation) {
 	s.lifecycleMu.Lock()

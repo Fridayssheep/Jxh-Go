@@ -10,10 +10,11 @@ import (
 var ErrInvalidRuntime = errors.New("invalid settings runtime state")
 
 type runtimeSnapshot struct {
-	global        Features
-	joinRequests  JoinRequestSettings
-	globalVersion uint64
-	groups        map[string]RuntimeGroup
+	global          Features
+	joinRequests    JoinRequestSettings
+	privateMessages PrivateMessageSettings
+	globalVersion   uint64
+	groups          map[string]RuntimeGroup
 }
 
 type Runtime struct {
@@ -26,7 +27,7 @@ func NewRuntime(initial Features, version uint64) (*Runtime, error) {
 	}
 	runtime := &Runtime{}
 	runtime.state.Store(&runtimeSnapshot{
-		global: cloneFeatures(initial), joinRequests: DefaultJoinRequestSettings(), globalVersion: version,
+		global: cloneFeatures(initial), joinRequests: DefaultJoinRequestSettings(), privateMessages: DefaultPrivateMessageSettings(), globalVersion: version,
 		groups: map[string]RuntimeGroup{},
 	})
 	return runtime, nil
@@ -35,7 +36,7 @@ func NewRuntime(initial Features, version uint64) (*Runtime, error) {
 func NewDefaultRuntime() *Runtime {
 	runtime := &Runtime{}
 	runtime.state.Store(&runtimeSnapshot{
-		global: DefaultFeatures(), joinRequests: DefaultJoinRequestSettings(), globalVersion: 1,
+		global: DefaultFeatures(), joinRequests: DefaultJoinRequestSettings(), privateMessages: DefaultPrivateMessageSettings(), globalVersion: 1,
 		groups: map[string]RuntimeGroup{},
 	})
 	return runtime
@@ -55,6 +56,18 @@ func (r *Runtime) EffectiveForGroup(groupID int64) Features {
 
 func (r *Runtime) Enabled(groupID int64, key FeatureKey) bool {
 	features := r.EffectiveForGroup(groupID)
+	return featureEnabled(features, key)
+}
+
+func (r *Runtime) GlobalEnabled(key FeatureKey) bool {
+	return featureEnabled(r.load().global, key)
+}
+
+func (r *Runtime) PrivateKeywordReplyEnabled() bool {
+	return r.load().privateMessages.KeywordReplyEnabled
+}
+
+func featureEnabled(features Features, key FeatureKey) bool {
 	switch key {
 	case FeatureKeywordReply:
 		return features.KeywordReply.Enabled
@@ -92,7 +105,7 @@ func (r *Runtime) Replace(value RuntimeState) error {
 		groups[group.GroupID] = RuntimeGroup{GroupID: group.GroupID, Overrides: cloneOverrides(group.Overrides), Version: group.Version}
 	}
 	r.state.Store(&runtimeSnapshot{
-		global: cloneFeatures(value.Global.Features), joinRequests: value.Global.JoinRequests,
+		global: cloneFeatures(value.Global.Features), joinRequests: value.Global.JoinRequests, privateMessages: value.Global.PrivateMessages,
 		globalVersion: value.Global.Version, groups: groups,
 	})
 	return nil
@@ -108,7 +121,7 @@ func (r *Runtime) ApplyGlobal(value Global) error {
 			return ErrInvalidRuntime
 		}
 		next := &runtimeSnapshot{
-			global: cloneFeatures(value.Features), joinRequests: value.JoinRequests,
+			global: cloneFeatures(value.Features), joinRequests: value.JoinRequests, privateMessages: value.PrivateMessages,
 			globalVersion: value.Version, groups: cloneRuntimeGroups(current.groups),
 		}
 		if r.state.CompareAndSwap(current, next) {
@@ -127,7 +140,7 @@ func (r *Runtime) ApplyGroup(value Group) error {
 			return ErrInvalidRuntime
 		}
 		next := &runtimeSnapshot{
-			global: cloneFeatures(current.global), joinRequests: current.joinRequests,
+			global: cloneFeatures(current.global), joinRequests: current.joinRequests, privateMessages: current.privateMessages,
 			globalVersion: current.globalVersion, groups: cloneRuntimeGroups(current.groups),
 		}
 		if value.Version == 0 {
@@ -157,7 +170,7 @@ func (r *Runtime) DeleteGroup(groupID string, expectedVersion uint64) error {
 			return ErrInvalidRuntime
 		}
 		next := &runtimeSnapshot{
-			global: cloneFeatures(current.global), joinRequests: current.joinRequests,
+			global: cloneFeatures(current.global), joinRequests: current.joinRequests, privateMessages: current.privateMessages,
 			globalVersion: current.globalVersion, groups: cloneRuntimeGroups(current.groups),
 		}
 		delete(next.groups, groupID)
@@ -177,7 +190,7 @@ func (r *Runtime) load() *runtimeSnapshot {
 		return state
 	}
 	initial := &runtimeSnapshot{
-		global: DefaultFeatures(), joinRequests: DefaultJoinRequestSettings(), globalVersion: 1,
+		global: DefaultFeatures(), joinRequests: DefaultJoinRequestSettings(), privateMessages: DefaultPrivateMessageSettings(), globalVersion: 1,
 		groups: map[string]RuntimeGroup{},
 	}
 	if r.state.CompareAndSwap(nil, initial) {

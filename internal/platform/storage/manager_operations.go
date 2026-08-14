@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql/driver"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -234,19 +235,68 @@ type telemetryEventManagerRow struct {
 func (telemetryEventManagerRow) TableName() string { return "bot_operation_events" }
 
 type telemetryDailyManagerRow struct {
-	BucketDate  string    `gorm:"column:bucket_date;primaryKey"` // DATE column: use string to avoid timezone conversion
-	Timezone    string    `gorm:"column:timezone;primaryKey"`
-	MetricKey   string    `gorm:"column:metric_key;primaryKey"`
-	GroupID     int64     `gorm:"column:group_id;primaryKey"`
-	FeatureKey  string    `gorm:"column:feature_key;primaryKey"`
-	Outcome     string    `gorm:"column:outcome;primaryKey"`
-	ValueCount  uint64    `gorm:"column:value_count"`
-	ValueSum    float64   `gorm:"column:value_sum"`
-	SampleCount uint64    `gorm:"column:sample_count"`
-	UpdatedAt   time.Time `gorm:"column:updated_at"`
+	BucketDate  telemetryDate `gorm:"column:bucket_date;primaryKey"`
+	Timezone    string        `gorm:"column:timezone;primaryKey"`
+	MetricKey   string        `gorm:"column:metric_key;primaryKey"`
+	GroupID     int64         `gorm:"column:group_id;primaryKey"`
+	FeatureKey  string        `gorm:"column:feature_key;primaryKey"`
+	Outcome     string        `gorm:"column:outcome;primaryKey"`
+	ValueCount  uint64        `gorm:"column:value_count"`
+	ValueSum    float64       `gorm:"column:value_sum"`
+	SampleCount uint64        `gorm:"column:sample_count"`
+	UpdatedAt   time.Time     `gorm:"column:updated_at"`
 }
 
 func (telemetryDailyManagerRow) TableName() string { return "bot_operation_daily" }
+
+// telemetryDate keeps a MySQL DATE independent of the driver's parseTime
+// setting and of the server's timezone.
+type telemetryDate string
+
+const telemetryDateLayout = "2006-01-02"
+
+func (telemetryDate) GormDataType() string {
+	return "date"
+}
+
+func (value *telemetryDate) Scan(source any) error {
+	if value == nil {
+		return errors.New("telemetry date scan on nil receiver")
+	}
+	switch converted := source.(type) {
+	case time.Time:
+		*value = telemetryDate(converted.Format(telemetryDateLayout))
+		return nil
+	case string:
+		return value.scanText(converted)
+	case []byte:
+		return value.scanText(string(converted))
+	case nil:
+		return errors.New("telemetry date cannot be null")
+	default:
+		return fmt.Errorf("unsupported telemetry date source %T", source)
+	}
+}
+
+func (value *telemetryDate) scanText(source string) error {
+	source = strings.TrimSpace(source)
+	if parsed, err := time.Parse(telemetryDateLayout, source); err == nil {
+		*value = telemetryDate(parsed.Format(telemetryDateLayout))
+		return nil
+	}
+	if parsed, err := time.Parse(time.RFC3339Nano, source); err == nil {
+		*value = telemetryDate(parsed.Format(telemetryDateLayout))
+		return nil
+	}
+	return fmt.Errorf("invalid telemetry date %q", source)
+}
+
+func (value telemetryDate) Value() (driver.Value, error) {
+	if _, err := time.Parse(telemetryDateLayout, string(value)); err != nil {
+		return nil, fmt.Errorf("invalid telemetry date %q: %w", value, err)
+	}
+	return string(value), nil
+}
 
 type adminAuditManagerRow struct {
 	AuditLogID       string    `gorm:"column:audit_log_id;primaryKey"`
@@ -543,6 +593,7 @@ func joinRequestFromManagerRow(row joinRequestManagerRow) (joinrequests.Request,
 		if err := opsUnmarshalJSON(row.AutomaticReview, &converted); err != nil {
 			return joinrequests.Request{}, err
 		}
+		normalizeLegacyRosterStatus(&converted)
 		automaticReview = &converted
 	}
 	return joinrequests.Request{
@@ -582,6 +633,7 @@ func decisionFromManagerRow(row joinDecisionManagerRow) (joinrequests.Decision, 
 		if err := opsUnmarshalJSON(row.ReviewSnapshot, &converted); err != nil {
 			return joinrequests.Decision{}, err
 		}
+		normalizeLegacyRosterStatus(&converted)
 		review = &converted
 	}
 	return joinrequests.Decision{
@@ -591,6 +643,12 @@ func decisionFromManagerRow(row joinDecisionManagerRow) (joinrequests.Decision, 
 		FieldSnapshot: snapshot, ReviewSnapshot: review, StartedAt: row.StartedAt.UTC(), CompletedAt: utcTimePointer(row.CompletedAt),
 		ErrorCode: row.ErrorCode, TraceID: row.TraceID,
 	}, nil
+}
+
+func normalizeLegacyRosterStatus(review *joinrequests.AutomaticReview) {
+	if review != nil && review.Roster.Status == joinrequests.RosterLegacyFound {
+		review.Roster.Status = joinrequests.RosterMatched
+	}
 }
 
 func (s *Store) GetPolicy(ctx context.Context, groupID string) (joinrequests.Policy, bool, error) {
@@ -862,6 +920,9 @@ func (s *Store) BeginDecisions(ctx context.Context, mutation joinrequests.BeginM
 			if err := lockAutomaticDecisionPolicy(tx, mutation); err != nil {
 				return err
 			}
+			if err := lockAutomaticDecisionEvidence(tx, mutation); err != nil {
+				return err
+			}
 		}
 		locked := make(map[string]joinRequestManagerRow, len(items))
 		for _, item := range items {
@@ -1001,6 +1062,41 @@ func lockAutomaticDecisionPolicy(tx *gorm.DB, mutation joinrequests.BeginMutatio
 		return joinrequests.ErrConflict
 	}
 	return nil
+}
+
+func lockAutomaticDecisionEvidence(tx *gorm.DB, mutation joinrequests.BeginMutation) error {
+	if mutation.ExpectedEvidence == nil {
+		return nil
+	}
+	if mutation.RuleVersion == nil {
+		return joinrequests.ErrInvalidInput
+	}
+	var state joinApprovalRuleStateRow
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("rule_version = ?", *mutation.RuleVersion).Take(&state).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return joinrequests.ErrDependencyUnavailable
+	}
+	if err != nil {
+		return err
+	}
+	if state.Status != string(joinrequests.RuleStateReady) || state.ActivatedAt == nil {
+		return joinrequests.ErrDependencyUnavailable
+	}
+	expected := mutation.ExpectedEvidence
+	current, err := loadMajorEvidence(tx, state.EvidenceVersion, expected.EnrollmentYear, expected.MajorCode)
+	if err != nil {
+		return err
+	}
+	if !sameMajorEvidenceSnapshot(current, *expected) {
+		return joinrequests.ErrConflict
+	}
+	return nil
+}
+
+func sameMajorEvidenceSnapshot(current, expected joinrequests.MajorEvidence) bool {
+	return current.EnrollmentYear == expected.EnrollmentYear && current.MajorCode == expected.MajorCode &&
+		current.TotalSamples == expected.TotalSamples && reflect.DeepEqual(current.MajorCounts, expected.MajorCounts)
 }
 
 func replayJoinDecisionReservation(tx *gorm.DB, mutation joinrequests.BeginMutation, locked map[string]joinRequestManagerRow) (joinrequests.Reservation, bool, error) {
@@ -2442,9 +2538,17 @@ func (s *Store) AppendTelemetryEvents(ctx context.Context, events []telemetry.Ev
 	}
 	rows := make([]telemetryEventManagerRow, len(events))
 	for index, event := range events {
-		groupID, err := strconv.ParseInt(event.GroupID, 10, 64)
-		if err != nil || groupID <= 0 {
-			return telemetry.ErrFlushFailed
+		var groupID *int64
+		if event.GroupID == "" {
+			if event.Kind != telemetry.EventKeywordReply {
+				return telemetry.ErrFlushFailed
+			}
+		} else {
+			parsed, err := strconv.ParseInt(event.GroupID, 10, 64)
+			if err != nil || parsed <= 0 {
+				return telemetry.ErrFlushFailed
+			}
+			groupID = &parsed
 		}
 		metadata, err := opsMarshalJSON(telemetryMetadataPayload{Count: event.Count, KnowledgeKey: event.KnowledgeKey})
 		if err != nil {
@@ -2452,7 +2556,7 @@ func (s *Store) AppendTelemetryEvents(ctx context.Context, events []telemetry.Ev
 		}
 		duration := uint64(max(event.DurationMS, 0))
 		row := telemetryEventManagerRow{
-			EventType: string(event.Kind), GroupID: &groupID, FeatureKey: opsOptionalString(event.FeatureKey),
+			EventType: string(event.Kind), GroupID: groupID, FeatureKey: opsOptionalString(event.FeatureKey),
 			ActorHash: opsOptionalString(event.UserKey), Outcome: opsOptionalString(telemetryOutcome(event.Result)),
 			DurationMS: &duration, Metadata: metadata, OccurredAt: event.OccurredAt.UTC(),
 		}
@@ -2531,7 +2635,7 @@ func telemetryEventCount(row telemetryEventManagerRow) uint64 {
 }
 
 func dailyAccumulatorKey(row telemetryDailyManagerRow) string {
-	return row.BucketDate + "\x00" + row.MetricKey + "\x00" + strconv.FormatInt(row.GroupID, 10) + "\x00" + row.FeatureKey + "\x00" + row.Outcome
+	return string(row.BucketDate) + "\x00" + row.MetricKey + "\x00" + strconv.FormatInt(row.GroupID, 10) + "\x00" + row.FeatureKey + "\x00" + row.Outcome
 }
 
 func (s *Store) AggregateTelemetryDaily(ctx context.Context, completedBefore time.Time, timezone string) error {
@@ -2570,7 +2674,7 @@ func (s *Store) AggregateTelemetryDaily(ctx context.Context, completedBefore tim
 				for _, feature := range features {
 					for _, outcome := range outcomes {
 						prototype := telemetryDailyManagerRow{
-							BucketDate: dateStr, Timezone: timezone, MetricKey: string(metric),
+							BucketDate: telemetryDate(dateStr), Timezone: timezone, MetricKey: string(metric),
 							GroupID: groupID, FeatureKey: feature, Outcome: outcome,
 						}
 						key := dailyAccumulatorKey(prototype)
@@ -2698,7 +2802,7 @@ func (s *Store) loadAnalyticsDaily(ctx context.Context, filter analytics.Filter,
 	}
 	startDate, endDate := start.Format("2006-01-02"), end.Format("2006-01-02")
 	var dateRows []struct {
-		BucketDate time.Time `gorm:"column:bucket_date"`
+		BucketDate telemetryDate `gorm:"column:bucket_date"`
 	}
 	if err := s.db.WithContext(ctx).Model(&telemetryDailyManagerRow{}).Select("bucket_date").
 		Where("timezone = ? AND bucket_date >= ? AND bucket_date < ?", filter.Timezone, startDate, endDate).
@@ -2710,7 +2814,7 @@ func (s *Store) loadAnalyticsDaily(ctx context.Context, filter analytics.Filter,
 	}
 	dates := make(map[string]struct{}, len(dateRows))
 	for _, row := range dateRows {
-		dates[row.BucketDate.Format("2006-01-02")] = struct{}{}
+		dates[string(row.BucketDate)] = struct{}{}
 	}
 	db := s.db.WithContext(ctx).Model(&telemetryDailyManagerRow{}).
 		Where("timezone = ? AND bucket_date >= ? AND bucket_date < ?", filter.Timezone, startDate, endDate)
@@ -3013,7 +3117,7 @@ func (s *Store) LoadTimeseries(ctx context.Context, query analytics.StoreTimeser
 	dailyBuckets := make(map[time.Time][]telemetryDailyManagerRow)
 	for _, row := range daily {
 		// Parse date string back to time.Time for bucketing
-		bucketDate, err := time.ParseInLocation("2006-01-02", row.BucketDate, location)
+		bucketDate, err := time.ParseInLocation(telemetryDateLayout, string(row.BucketDate), location)
 		if err != nil {
 			continue // Skip invalid dates
 		}
@@ -3177,7 +3281,7 @@ func (s *Store) loadAnalyticsDailyGroupRankings(ctx context.Context, query analy
 	}
 	startDate, endDate := start.Format("2006-01-02"), end.Format("2006-01-02")
 	var dateRows []struct {
-		BucketDate time.Time `gorm:"column:bucket_date"`
+		BucketDate telemetryDate `gorm:"column:bucket_date"`
 	}
 	base := s.db.WithContext(ctx).Model(&telemetryDailyManagerRow{}).
 		Where("timezone = ? AND bucket_date >= ? AND bucket_date < ?", query.Timezone, startDate, endDate)
@@ -3189,7 +3293,7 @@ func (s *Store) loadAnalyticsDailyGroupRankings(ctx context.Context, query analy
 	}
 	dates := make(map[string]struct{}, len(dateRows))
 	for _, row := range dateRows {
-		dates[row.BucketDate.Format("2006-01-02")] = struct{}{}
+		dates[string(row.BucketDate)] = struct{}{}
 	}
 	db := base.Where("metric_key = ? AND group_id > 0", query.Metric)
 	if len(query.GroupIDs) > 0 {

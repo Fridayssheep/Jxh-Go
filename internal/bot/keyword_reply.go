@@ -18,7 +18,47 @@ const (
 	replyIncompleteText       = "词条内容暂时无法完整发送，请稍后再试。"
 )
 
-func sendKeywordReply(ctx context.Context, sender Sender, groupID int64, sourceKey, answer string) error {
+type keywordReplyTarget interface {
+	SendText(context.Context, string) error
+	SendMessage(context.Context, message.Chain) error
+	SendFile(context.Context, string, string) error
+}
+
+type groupKeywordReplyTarget struct {
+	sender  Sender
+	groupID int64
+}
+
+func (t groupKeywordReplyTarget) SendText(ctx context.Context, text string) error {
+	return t.sender.SendGroupText(ctx, t.groupID, text)
+}
+
+func (t groupKeywordReplyTarget) SendMessage(ctx context.Context, chain message.Chain) error {
+	return t.sender.SendGroupMessage(ctx, t.groupID, chain)
+}
+
+func (t groupKeywordReplyTarget) SendFile(ctx context.Context, source, name string) error {
+	return t.sender.SendGroupFile(ctx, t.groupID, source, name)
+}
+
+type privateKeywordReplyTarget struct {
+	sender Sender
+	userID int64
+}
+
+func (t privateKeywordReplyTarget) SendText(ctx context.Context, text string) error {
+	return t.sender.SendPrivateText(ctx, t.userID, text)
+}
+
+func (t privateKeywordReplyTarget) SendMessage(ctx context.Context, chain message.Chain) error {
+	return t.sender.SendPrivateMessage(ctx, t.userID, chain)
+}
+
+func (t privateKeywordReplyTarget) SendFile(ctx context.Context, source, name string) error {
+	return t.sender.SendPrivateFile(ctx, t.userID, source, name)
+}
+
+func sendKeywordReply(ctx context.Context, target keywordReplyTarget, sourceKey, answer string) error {
 	parsed := cqreply.Parse(answer)
 	if parsed.RejectedImageCount > 0 {
 		log.Printf("keyword reply ignored %d unsafe or invalid image source(s), source_key=%q", parsed.RejectedImageCount, sourceKey)
@@ -36,7 +76,7 @@ func sendKeywordReply(ctx context.Context, sender Sender, groupID int64, sourceK
 				fallback = imageReplyUnavailableText
 			}
 		}
-		return sender.SendGroupText(ctx, groupID, fallback)
+		return target.SendText(ctx, fallback)
 	}
 
 	chain := make(message.Chain, 0, len(parsed.Parts))
@@ -46,7 +86,7 @@ func sendKeywordReply(ctx context.Context, sender Sender, groupID int64, sourceK
 		if len(chain) == 0 {
 			return false, nil
 		}
-		err := sender.SendGroupMessage(ctx, groupID, chain)
+		err := target.SendMessage(ctx, chain)
 		chain = nil
 		hadImage := chainHasImage
 		chainHasImage = false
@@ -64,7 +104,7 @@ func sendKeywordReply(ctx context.Context, sender Sender, groupID int64, sourceK
 		} else if strings.TrimSpace(fallback) == "" && hadImage {
 			fallback = imageReplyUnavailableText
 		}
-		if fallbackErr := sender.SendGroupText(ctx, groupID, fallback); fallbackErr != nil {
+		if fallbackErr := target.SendText(ctx, fallback); fallbackErr != nil {
 			return false, fmt.Errorf("send keyword message: %v; send text fallback: %w", err, fallbackErr)
 		}
 		return true, nil
@@ -82,12 +122,12 @@ func sendKeywordReply(ctx context.Context, sender Sender, groupID int64, sourceK
 			if err != nil || stop {
 				return err
 			}
-			if err := sender.SendGroupFile(ctx, groupID, part.Value, part.Name); err != nil {
+			if err := target.SendFile(ctx, part.Value, part.Name); err != nil {
 				if isAmbiguousSendTimeout(err) {
 					return fmt.Errorf("keyword file send outcome unknown, source_key=%q: %w", sourceKey, err)
 				}
 				log.Printf("send keyword file failed, source_key=%q: %v", sourceKey, err)
-				if fallbackErr := sender.SendGroupText(ctx, groupID, fileReplyUnavailableText); fallbackErr != nil {
+				if fallbackErr := target.SendText(ctx, fileReplyUnavailableText); fallbackErr != nil {
 					return fmt.Errorf("send keyword file: %v; send file fallback: %w", err, fallbackErr)
 				}
 				sentAny = true
@@ -99,7 +139,7 @@ func sendKeywordReply(ctx context.Context, sender Sender, groupID int64, sourceK
 			if err != nil || stop {
 				return err
 			}
-			if err := sender.SendGroupText(ctx, groupID, fileReplyUnavailableText); err != nil {
+			if err := target.SendText(ctx, fileReplyUnavailableText); err != nil {
 				return fmt.Errorf("send rejected keyword file placeholder: %w", err)
 			}
 			sentAny = true

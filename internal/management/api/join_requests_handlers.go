@@ -502,6 +502,9 @@ func (h *JoinRequestHandlers) writeServiceError(w http.ResponseWriter, r *http.R
 		writeAPIError(w, r, http.StatusNotFound, CodeNotFound, "join request does not exist", nil, false)
 	case errors.Is(err, joinrequests.ErrIdempotencyConflict):
 		writeAPIError(w, r, http.StatusConflict, "idempotency_key_reused", "idempotency key was used with different input", nil, false)
+	case errors.Is(err, joinrequests.ErrPersistenceFailed):
+		log.Printf("join request decision persistence pending: request_id=%s: %v", RequestIDFromContext(r.Context()), err)
+		writeAPIError(w, r, http.StatusConflict, "decision_persistence_pending", "decision was attempted; poll the request status before retrying", nil, false)
 	case errors.Is(err, joinrequests.ErrConflict):
 		writeAPIError(w, r, http.StatusConflict, "resource_state_conflict", "join request was changed or is already processing", nil, false)
 	case errors.Is(err, joinrequests.ErrDependencyUnavailable):

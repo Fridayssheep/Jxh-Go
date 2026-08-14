@@ -202,6 +202,8 @@ func (s Server) handleEvent(ctx context.Context, client *napcatsdk.Client, ev ev
 			log.Printf("mark group message as read failed: %v", err)
 		}
 		return s.Handler.HandleGroupMessage(ctx, toGroupMessage(e))
+	case *event.PrivateMessage:
+		return s.Handler.HandlePrivateMessage(ctx, toPrivateMessage(e))
 	case *event.UnknownEvent:
 		if record, ok, err := grouprequest.RecordFromEvent(e.Raw()); err != nil {
 			return err
@@ -222,6 +224,15 @@ func (s Server) handleEvent(ctx context.Context, client *napcatsdk.Client, ev ev
 		}
 	}
 	return nil
+}
+
+func toPrivateMessage(e *event.PrivateMessage) bot.PrivateMessage {
+	return bot.PrivateMessage{
+		UserID: e.UserID,
+		SelfID: e.SelfID(),
+		Text:   e.Message.Text(),
+		IsSelf: e.UserID == e.SelfID(),
+	}
 }
 
 func toGroupMessage(e *event.GroupMessage) bot.GroupMessage {
@@ -310,6 +321,61 @@ func (g *Gateway) SendGroupFile(ctx context.Context, groupID int64, source, name
 		UploadFile: true,
 	})
 	return safeOperationError("upload_group_file", err)
+}
+
+func (g *Gateway) SendPrivateText(ctx context.Context, userID int64, text string) error {
+	return g.SendPrivateMessage(ctx, userID, message.ChainOf(message.Text(text)))
+}
+
+func (g *Gateway) SendPrivateMessage(ctx context.Context, userID int64, msg message.Chain) error {
+	client, err := g.client()
+	if err != nil {
+		return err
+	}
+	if userID <= 0 {
+		return operationFailure("send_private_message", FailureInvalidResponse)
+	}
+	encoded, err := api.NewOB11Message(msg)
+	if err != nil {
+		return operationFailure("send_private_message", FailureInvalidResponse)
+	}
+	userIDText := strconv.FormatInt(userID, 10)
+	_, err = client.SendPrivateMsg(ctx, api.SendPrivateMsgRequest{
+		UserID:  &userIDText,
+		Message: encoded,
+	})
+	return safeOperationError("send_private_message", err)
+}
+
+func (g *Gateway) SendPrivateFile(ctx context.Context, userID int64, source, name string) error {
+	client, err := g.client()
+	if err != nil {
+		return err
+	}
+	if userID <= 0 {
+		return fmt.Errorf("user ID must be positive")
+	}
+	filePath := source
+	if strings.HasPrefix(strings.ToLower(source), "http://") || strings.HasPrefix(strings.ToLower(source), "https://") {
+		if g.groupFiles == nil {
+			return fmt.Errorf("private file stager is not initialized")
+		}
+		staged, err := g.groupFiles.Stage(ctx, source, name)
+		if err != nil {
+			return safeOperationError("stage_private_file", err)
+		}
+		filePath = staged
+	} else if path.Clean(source) != source || !strings.HasPrefix(source, "/app/jxh-media/") || path.Base(source) != name {
+		return fmt.Errorf("invalid local private file source")
+	}
+
+	_, err = client.UploadPrivateFile(ctx, api.UploadPrivateFileRequest{
+		UserID:     strconv.FormatInt(userID, 10),
+		File:       filePath,
+		Name:       name,
+		UploadFile: true,
+	})
+	return safeOperationError("upload_private_file", err)
 }
 
 func decodeDynamicValue(value, target any) error {

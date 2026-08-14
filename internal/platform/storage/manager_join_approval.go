@@ -108,12 +108,16 @@ func (s *Store) GetMajorEvidence(ctx context.Context, enrollmentYear, majorCode 
 	if state.Status != joinrequests.RuleStateReady || state.ActivatedAt == nil {
 		return joinrequests.MajorEvidence{}, joinrequests.ErrDependencyUnavailable
 	}
-	evidence := joinrequests.MajorEvidence{EnrollmentYear: enrollmentYear, MajorCode: majorCode, Version: state.EvidenceVersion}
+	return loadMajorEvidence(s.db.WithContext(ctx), state.EvidenceVersion, enrollmentYear, majorCode)
+}
+
+func loadMajorEvidence(db *gorm.DB, evidenceVersion uint64, enrollmentYear, majorCode string) (joinrequests.MajorEvidence, error) {
+	evidence := joinrequests.MajorEvidence{EnrollmentYear: enrollmentYear, MajorCode: majorCode, Version: evidenceVersion}
 	var rows []majorEvidenceCountRow
 	// Group by the normalized key so cohort/width/bracket variants of one major aggregate
 	// into a single count instead of splitting into several weak ones. The raw name kept
 	// for display is the most frequent spelling within the group.
-	err = s.db.WithContext(ctx).Table("join_major_code_samples").
+	err := db.Table("join_major_code_samples").
 		Select("normalized_major, major_name AS major, COUNT(*) AS sample_count").
 		Where("enrollment_year = ? AND major_code = ? AND active = TRUE", enrollmentYear, majorCode).
 		Group("normalized_major, major_name").Order("sample_count DESC").Order("major_name ASC").Scan(&rows).Error
@@ -359,7 +363,6 @@ func approvedEvidenceQuery(tx *gorm.DB) *gorm.DB {
 	COALESCE(JSON_UNQUOTE(JSON_EXTRACT(decision.field_snapshot, '$.major')), request.major) AS major,
 	COALESCE(request.comment, '') AS verification_message,
 	decision.decision_id, decision.source AS approval_source, request.group_id`).
-
 		Joins("JOIN group_join_decisions AS decision ON decision.decision_id = request.last_decision_id AND decision.request_id = request.id").
 		Where("request.decision_status = ? AND request.ai_parse_status = ? AND decision.status = ? AND decision.action = ? AND decision.source IN ?",
 			joinrequests.DecisionApproved, joinrequests.AIParseSucceeded, joinrequests.AttemptConfirmed, joinrequests.ActionApprove,
@@ -367,17 +370,17 @@ func approvedEvidenceQuery(tx *gorm.DB) *gorm.DB {
 		Where("request.student_id IS NOT NULL AND request.student_name IS NOT NULL AND request.major IS NOT NULL AND request.group_id IS NOT NULL")
 }
 
-func insertEvidenceSource(tx *gorm.DB, source approvedEvidenceSource, now time.Time) (bool, error) {
+func insertEvidenceSource(tx *gorm.DB, source approvedEvidenceSource, now time.Time) (inserted, valid bool, err error) {
 	studentID, studentName, major := source.StudentID, source.StudentName, source.Major
 	fields := joinrequests.ValidateApplicantFields(joinrequests.ApplicantFields{
 		StudentID: &studentID, Name: &studentName, Major: &major,
 	}, source.VerificationMessage)
 	if !fields.Valid {
-		return false, nil
+		return false, false, nil
 	}
 	check := joinrequests.CheckStudentID(source.StudentID, time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC))
 	if !check.LengthValid || !check.Numeric || strings.TrimSpace(source.Major) == "" {
-		return false, nil
+		return false, false, nil
 	}
 	row := joinMajorCodeSampleRow{
 		EnrollmentYear: check.EnrollmentYear, MajorCode: check.MajorCode, MajorName: strings.TrimSpace(source.Major),
@@ -386,7 +389,7 @@ func insertEvidenceSource(tx *gorm.DB, source approvedEvidenceSource, now time.T
 		Active: true, Revision: 1, CreatedAt: now.UTC(), UpdatedAt: now.UTC(),
 	}
 	result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
-	return result.RowsAffected == 1, result.Error
+	return result.RowsAffected == 1, true, result.Error
 }
 
 func (s *Store) RebuildMajorEvidence(ctx context.Context, mutation joinrequests.EvidenceRebuildMutation) (joinrequests.EvidenceRebuildResult, error) {
@@ -416,16 +419,18 @@ func (s *Store) RebuildMajorEvidence(ctx context.Context, mutation joinrequests.
 		if err := approvedEvidenceQuery(tx).Order("request.id ASC").Scan(&sources).Error; err != nil {
 			return err
 		}
+		var invalidSourceCount uint64
 		for _, source := range sources {
-			inserted, err := insertEvidenceSource(tx, source, context.OccurredAt)
+			inserted, valid, err := insertEvidenceSource(tx, source, context.OccurredAt)
 			if err != nil {
 				return err
 			}
-			if !inserted {
-				// Log skipped samples for data quality monitoring
-				// This happens when validation fails (e.g., student_id format, empty major)
-				log.Printf("DEBUG: skipped evidence source request_id=%d decision_id=%s: validation failed", source.RequestID, source.DecisionID)
+			if !inserted && !valid {
+				invalidSourceCount++
 			}
+		}
+		if invalidSourceCount > 0 {
+			log.Printf("automatic review evidence rebuild skipped invalid approved sources=%d", invalidSourceCount)
 		}
 		if err := renormalizeEvidenceSamples(tx, context.OccurredAt); err != nil {
 			return err
@@ -490,7 +495,7 @@ func (s *Store) IndexApprovedRequest(ctx context.Context, requestID string) erro
 			}
 			return err
 		}
-		inserted, err := insertEvidenceSource(tx, source, time.Now().UTC())
+		inserted, _, err := insertEvidenceSource(tx, source, time.Now().UTC())
 		if err != nil || !inserted {
 			return err
 		}

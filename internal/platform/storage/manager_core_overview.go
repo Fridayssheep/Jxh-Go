@@ -10,11 +10,11 @@ import (
 )
 
 type managerDailyMetric struct {
-	BucketDate  time.Time `gorm:"column:bucket_date"`
-	MetricKey   string    `gorm:"column:metric_key"`
-	ValueCount  uint64    `gorm:"column:value_count"`
-	ValueSum    float64   `gorm:"column:value_sum"`
-	SampleCount uint64    `gorm:"column:sample_count"`
+	BucketDate  telemetryDate `gorm:"column:bucket_date"`
+	MetricKey   string        `gorm:"column:metric_key"`
+	ValueCount  uint64        `gorm:"column:value_count"`
+	ValueSum    float64       `gorm:"column:value_sum"`
+	SampleCount uint64        `gorm:"column:sample_count"`
 }
 
 func (s *Store) LoadOverview(ctx context.Context, query overview.StoreQuery) (data overview.Data, err error) {
@@ -145,7 +145,11 @@ func loadManagerOverviewTrend(
 	points := make([]overview.TrendPoint, 0, len(rows))
 	pointIndex := make(map[string]int)
 	for _, row := range rows {
-		year, month, day := row.BucketDate.Date()
+		bucketDate, err := time.ParseInLocation(telemetryDateLayout, string(row.BucketDate), location)
+		if err != nil {
+			return nil, fmt.Errorf("parse overview bucket date: %w", err)
+		}
+		year, month, day := bucketDate.Date()
 		dateKey := fmt.Sprintf("%04d-%02d-%02d", year, month, day)
 		index, exists := pointIndex[dateKey]
 		if !exists {

@@ -209,7 +209,7 @@ func (s *Service) Run(ctx context.Context) error {
 }
 
 func (s *Service) eventFromObservation(value Observation) (Event, bool) {
-	if !validKind(value.Kind) || !validResult(value.Result) || value.GroupID <= 0 || value.UserID < 0 ||
+	if !validKind(value.Kind) || !validResult(value.Result) || !validObservationScope(value) || value.UserID < 0 ||
 		value.Duration < 0 || value.Duration > time.Hour || value.Count < 0 || value.Count > 1_000_000_000 ||
 		!validFeatureKey(value.FeatureKey) || !validSafeKey(value.CommandID, 256) || !validSafeKey(value.JobID, 256) ||
 		!validKnowledgeKey(value.KnowledgeKey) || !validObservationShape(value) {
@@ -228,12 +228,25 @@ func (s *Service) eventFromObservation(value Observation) (Event, bool) {
 	if count == 0 {
 		count = 1
 	}
+	groupID := ""
+	if value.GroupID > 0 {
+		groupID = strconv.FormatInt(value.GroupID, 10)
+	}
 	return Event{
-		Kind: value.Kind, OccurredAt: value.OccurredAt.UTC(), GroupID: strconv.FormatInt(value.GroupID, 10),
+		Kind: value.Kind, OccurredAt: value.OccurredAt.UTC(), GroupID: groupID,
 		UserKey: userKey, FeatureKey: value.FeatureKey, Result: value.Result,
 		DurationMS: value.Duration.Milliseconds(), CommandID: value.CommandID,
 		JobID: value.JobID, KnowledgeKey: value.KnowledgeKey, Count: count,
 	}, true
+}
+
+func validObservationScope(value Observation) bool {
+	if value.GroupID > 0 {
+		return true
+	}
+	// A keyword reply can originate from a private conversation, which has no
+	// group identifier. Other event kinds remain group-scoped for now.
+	return value.GroupID == 0 && value.Kind == EventKeywordReply
 }
 
 func (s *Service) flush(ctx context.Context, batch []Event) error {

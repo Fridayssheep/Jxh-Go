@@ -170,8 +170,9 @@ func (f *rawSettingsField) UnmarshalJSON(data []byte) error {
 }
 
 type settingsPatchEnvelope struct {
-	Features     rawSettingsField `json:"features"`
-	JoinRequests rawSettingsField `json:"join_requests"`
+	Features        rawSettingsField `json:"features"`
+	JoinRequests    rawSettingsField `json:"join_requests"`
+	PrivateMessages rawSettingsField `json:"private_messages"`
 }
 
 type featureSettingsPatchFields struct {
@@ -196,12 +197,17 @@ type joinRequestSettingsPatchFields struct {
 	AutoRejectReason rawSettingsField `json:"auto_reject_reason"`
 }
 
+type privateMessageSettingsPatchFields struct {
+	KeywordReplyEnabled rawSettingsField `json:"keyword_reply_enabled"`
+}
+
 func decodeGlobalSettingsPatch(w http.ResponseWriter, r *http.Request) (settings.GlobalPatch, bool) {
 	var envelope settingsPatchEnvelope
 	if !decodeRequestJSON(w, r, &envelope) {
 		return settings.GlobalPatch{}, false
 	}
-	if (!envelope.Features.Set && !envelope.JoinRequests.Set) || envelope.Features.Null || envelope.JoinRequests.Null {
+	if (!envelope.Features.Set && !envelope.JoinRequests.Set && !envelope.PrivateMessages.Set) ||
+		envelope.Features.Null || envelope.JoinRequests.Null || envelope.PrivateMessages.Null {
 		writeInvalidSettingsPayload(w, r)
 		return settings.GlobalPatch{}, false
 	}
@@ -233,11 +239,34 @@ func decodeGlobalSettingsPatch(w http.ResponseWriter, r *http.Request) (settings
 	if valid {
 		patch.JoinRequests, valid = decodeGlobalJoinRequestsField(envelope.JoinRequests)
 	}
+	if valid {
+		patch.PrivateMessages, valid = decodeGlobalPrivateMessagesField(envelope.PrivateMessages)
+	}
 	if !valid || !globalPatchSet(patch) {
 		writeInvalidSettingsPayload(w, r)
 		return settings.GlobalPatch{}, false
 	}
 	return patch, true
+}
+
+func decodeGlobalPrivateMessagesField(field rawSettingsField) (auth.Field[settings.PrivateMessageSettingsPatch], bool) {
+	if !field.Set {
+		return auth.Field[settings.PrivateMessageSettingsPatch]{}, true
+	}
+	var body privateMessageSettingsPatchFields
+	if err := decodeStrictJSONBytes(field.data, &body); err != nil || !body.KeywordReplyEnabled.Set || body.KeywordReplyEnabled.Null {
+		return auth.Field[settings.PrivateMessageSettingsPatch]{}, false
+	}
+	var enabled bool
+	if err := decodeStrictJSONBytes(body.KeywordReplyEnabled.data, &enabled); err != nil {
+		return auth.Field[settings.PrivateMessageSettingsPatch]{}, false
+	}
+	return auth.Field[settings.PrivateMessageSettingsPatch]{
+		Set: true,
+		Value: settings.PrivateMessageSettingsPatch{
+			KeywordReplyEnabled: auth.Field[bool]{Set: true, Value: enabled},
+		},
+	}, true
 }
 
 func decodeGlobalJoinRequestsField(field rawSettingsField) (auth.Field[settings.JoinRequestSettingsPatch], bool) {
@@ -310,7 +339,7 @@ func decodeGroupSettingsPatch(w http.ResponseWriter, r *http.Request) (settings.
 	if !decodeRequestJSON(w, r, &envelope) {
 		return settings.GroupPatch{}, false
 	}
-	if !envelope.Features.Set || envelope.Features.Null {
+	if !envelope.Features.Set || envelope.Features.Null || envelope.PrivateMessages.Set {
 		writeInvalidSettingsPayload(w, r)
 		return settings.GroupPatch{}, false
 	}
@@ -415,7 +444,7 @@ func decodeNullableString(field rawSettingsField) (*string, bool) {
 
 func globalPatchSet(value settings.GlobalPatch) bool {
 	return value.KeywordReply.Set || value.AIQA.Set || value.Quote.Set || value.LinkCleaner.Set || value.Welcome.Set ||
-		value.CustomCommand.Set || value.JoinRequests.Set
+		value.CustomCommand.Set || value.JoinRequests.Set || value.PrivateMessages.Set
 }
 
 func groupPatchSet(value settings.GroupPatch) bool {
@@ -462,6 +491,10 @@ type joinRequestSettingsDTO struct {
 	AutoRejectReason string `json:"auto_reject_reason"`
 }
 
+type privateMessageSettingsDTO struct {
+	KeywordReplyEnabled bool `json:"keyword_reply_enabled"`
+}
+
 type welcomeFeatureOverrideDTO struct {
 	Enabled         *bool   `json:"enabled,omitempty"`
 	MessageTemplate *string `json:"message_template,omitempty"`
@@ -477,11 +510,12 @@ type groupFeatureOverridesDTO struct {
 }
 
 type globalSettingsDTO struct {
-	Features     featureSettingsDTO     `json:"features"`
-	JoinRequests joinRequestSettingsDTO `json:"join_requests"`
-	Version      uint64                 `json:"version"`
-	UpdatedAt    time.Time              `json:"updated_at"`
-	UpdatedBy    *auditActorDTO         `json:"updated_by"`
+	Features        featureSettingsDTO        `json:"features"`
+	JoinRequests    joinRequestSettingsDTO    `json:"join_requests"`
+	PrivateMessages privateMessageSettingsDTO `json:"private_messages"`
+	Version         uint64                    `json:"version"`
+	UpdatedAt       time.Time                 `json:"updated_at"`
+	UpdatedBy       *auditActorDTO            `json:"updated_by"`
 }
 
 type groupSettingsDTO struct {
@@ -496,8 +530,9 @@ type groupSettingsDTO struct {
 
 func mapGlobalSettings(value settings.Global) globalSettingsDTO {
 	return globalSettingsDTO{
-		Features:     mapFeatureSettings(value.Features),
-		JoinRequests: joinRequestSettingsDTO{AutoRejectReason: value.JoinRequests.AutoRejectReason}, Version: value.Version,
+		Features:        mapFeatureSettings(value.Features),
+		JoinRequests:    joinRequestSettingsDTO{AutoRejectReason: value.JoinRequests.AutoRejectReason},
+		PrivateMessages: privateMessageSettingsDTO{KeywordReplyEnabled: value.PrivateMessages.KeywordReplyEnabled}, Version: value.Version,
 		UpdatedAt: value.UpdatedAt.UTC(), UpdatedBy: mapOptionalAuditActor(value.UpdatedBy),
 	}
 }

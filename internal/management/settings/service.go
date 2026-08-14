@@ -299,6 +299,12 @@ func validGlobalPatch(value GlobalPatch) bool {
 			return false
 		}
 	}
+	if value.PrivateMessages.Set {
+		set = true
+		if !value.PrivateMessages.Value.KeywordReplyEnabled.Set {
+			return false
+		}
+	}
 	return set
 }
 

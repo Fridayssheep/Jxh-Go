@@ -34,6 +34,10 @@ type JoinRequestSettings struct {
 	AutoRejectReason string
 }
 
+type PrivateMessageSettings struct {
+	KeywordReplyEnabled bool
+}
+
 type Features struct {
 	KeywordReply  Basic
 	AIQA          Basic
@@ -56,14 +60,19 @@ type JoinRequestSettingsPatch struct {
 	AutoRejectReason auth.Field[string]
 }
 
+type PrivateMessageSettingsPatch struct {
+	KeywordReplyEnabled auth.Field[bool]
+}
+
 type GlobalPatch struct {
-	KeywordReply  auth.Field[BasicPatch]
-	AIQA          auth.Field[BasicPatch]
-	Quote         auth.Field[BasicPatch]
-	LinkCleaner   auth.Field[BasicPatch]
-	Welcome       auth.Field[WelcomePatch]
-	CustomCommand auth.Field[BasicPatch]
-	JoinRequests  auth.Field[JoinRequestSettingsPatch]
+	KeywordReply    auth.Field[BasicPatch]
+	AIQA            auth.Field[BasicPatch]
+	Quote           auth.Field[BasicPatch]
+	LinkCleaner     auth.Field[BasicPatch]
+	Welcome         auth.Field[WelcomePatch]
+	CustomCommand   auth.Field[BasicPatch]
+	JoinRequests    auth.Field[JoinRequestSettingsPatch]
+	PrivateMessages auth.Field[PrivateMessageSettingsPatch]
 }
 
 type BasicOverride struct {
@@ -101,11 +110,12 @@ type GroupPatch struct {
 }
 
 type Global struct {
-	Features     Features
-	JoinRequests JoinRequestSettings
-	Version      uint64
-	UpdatedAt    time.Time
-	UpdatedBy    *audit.Actor
+	Features        Features
+	JoinRequests    JoinRequestSettings
+	PrivateMessages PrivateMessageSettings
+	Version         uint64
+	UpdatedAt       time.Time
+	UpdatedBy       *audit.Actor
 }
 
 type Group struct {
@@ -164,4 +174,8 @@ func DefaultFeatures() Features {
 
 func DefaultJoinRequestSettings() JoinRequestSettings {
 	return JoinRequestSettings{AutoRejectReason: DefaultAutoRejectReason}
+}
+
+func DefaultPrivateMessageSettings() PrivateMessageSettings {
+	return PrivateMessageSettings{KeywordReplyEnabled: true}
 }

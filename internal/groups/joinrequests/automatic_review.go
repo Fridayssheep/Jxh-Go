@@ -30,7 +30,8 @@ const (
 	ReviewDependencyPending ReviewOutcome = "dependency_pending"
 
 	RosterNotConfigured RosterLookupStatus = "not_configured"
-	RosterFound         RosterLookupStatus = "found" // Student found in roster (major match/mismatch determined separately)
+	RosterMatched       RosterLookupStatus = "matched" // Student found in roster (major match/mismatch determined separately)
+	RosterLegacyFound   RosterLookupStatus = "found"   // Value written briefly by v0.3.5-beta
 	RosterNotFound      RosterLookupStatus = "not_found"
 	RosterMajorMismatch RosterLookupStatus = "major_mismatch"
 	RosterUnavailable   RosterLookupStatus = "unavailable"

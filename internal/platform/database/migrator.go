@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"crypto/sha256"
 	"embed"
 	"errors"
 	"fmt"
@@ -39,6 +40,10 @@ name VARCHAR(255) NOT NULL,
 applied_at DATETIME(3) NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`).Error; err != nil {
 		return fmt.Errorf("create schema migrations table: %w", err)
+	}
+	hasChecksum, err := migrationTableHasChecksum(ctx, db)
+	if err != nil {
+		return err
 	}
 	entries, err := fs.ReadDir(migrationFiles, "migrations")
 	if err != nil {
@@ -78,12 +83,37 @@ applied_at DATETIME(3) NOT NULL
 					entry.Name(), index+1, len(statements), summarizeStatement(statement), err)
 			}
 		}
-		if err := db.WithContext(ctx).Exec("INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
-			version, entry.Name(), time.Now().UTC()).Error; err != nil {
+		if err := recordMigration(ctx, db, version, entry.Name(), content, hasChecksum); err != nil {
 			return fmt.Errorf("record schema migration %d: %w", version, err)
 		}
 	}
 	return nil
+}
+
+func migrationTableHasChecksum(ctx context.Context, db *gorm.DB) (bool, error) {
+	var count int64
+	err := db.WithContext(ctx).Raw(`SELECT COUNT(*)
+FROM information_schema.columns
+WHERE table_schema = DATABASE() AND table_name = 'schema_migrations' AND column_name = 'checksum'`).Scan(&count).Error
+	if err != nil {
+		return false, fmt.Errorf("inspect schema migrations table: %w", err)
+	}
+	return count == 1, nil
+}
+
+func recordMigration(ctx context.Context, db *gorm.DB, version uint64, name string, content []byte, hasChecksum bool) error {
+	appliedAt := time.Now().UTC()
+	if !hasChecksum {
+		return db.WithContext(ctx).Exec(
+			"INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+			version, name, appliedAt,
+		).Error
+	}
+	checksum := fmt.Sprintf("%x", sha256.Sum256(content))
+	return db.WithContext(ctx).Exec(
+		"INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)",
+		version, name, checksum, appliedAt,
+	).Error
 }
 
 // alreadyAppliedErrorNumbers are MySQL errors meaning the object a statement wants to

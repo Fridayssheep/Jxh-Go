@@ -138,6 +138,10 @@ func validAutomaticReview(value AutomaticReview) bool {
 		value.Roster.Status != RosterMajorMismatch && value.Roster.Status != RosterUnavailable {
 		return false
 	}
+	if value.RuleVersion >= 4 && value.Roster.NameStatus != RosterNameNotChecked && value.Roster.NameStatus != RosterNameMatched &&
+		value.Roster.NameStatus != RosterNameMismatch && value.Roster.NameStatus != RosterNameMissing {
+		return false
+	}
 	if value.Evidence != nil {
 		if !validText(value.Evidence.EnrollmentYear, 4, false) || !validText(value.Evidence.MajorCode, 3, false) {
 			return false

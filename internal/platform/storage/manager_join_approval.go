@@ -533,6 +533,9 @@ func (s *Store) Lookup(ctx context.Context, studentID string) (joinrequests.Admi
 		return joinrequests.AdmissionRosterRecord{}, err
 	}
 	record.Found = true
+	if row.StudentName != nil {
+		record.Name = *row.StudentName
+	}
 	if row.Major != nil {
 		record.Major = *row.Major
 	}

@@ -157,7 +157,9 @@ func (s *Service) automaticDecision(ctx context.Context, request Request, policy
 	}
 	now := s.now().In(s.location)
 	review := AutomaticReview{
-		RuleVersion: AutoApprovalRuleVersion, Roster: RosterAssessment{Status: RosterNotConfigured}, ReviewedAt: now.UTC(),
+		RuleVersion: AutoApprovalRuleVersion,
+		Roster:      RosterAssessment{Status: RosterNotConfigured, NameStatus: RosterNameNotChecked},
+		ReviewedAt:  now.UTC(),
 	}
 	studentID := optionalValue(request.AIParse.Fields.StudentID)
 	review.StudentID = CheckStudentID(studentID, now)
@@ -196,6 +198,23 @@ func (s *Service) automaticDecision(ctx context.Context, request Request, policy
 	if !request.AIParse.Fields.Valid {
 		review.Outcome, review.ReasonCode, review.Reason = ReviewDependencyPending, "applicant_fields_uncertain", "AI 未能完整提取姓名、学号或专业，申请保留给人工处理，不执行自动拒绝。"
 		return "", review, false, nil
+	}
+	if roster.Configured && roster.Found {
+		rosterName := strings.TrimSpace(roster.Name)
+		if rosterName == "" {
+			review.Roster.NameStatus = RosterNameMissing
+			review.Outcome, review.ReasonCode, review.Reason = ReviewDependencyPending, "roster_name_missing", "录取名单中的该学号缺少姓名，无法完成严格身份校验，请重新导入名单或人工处理。"
+			return "", review, false, nil
+		}
+		if optionalValue(request.AIParse.Fields.Name) != rosterName {
+			review.Roster.NameStatus = RosterNameMismatch
+			return reject("roster_name_mismatch", "申请姓名与录取名单中该学号对应的姓名不一致。")
+		}
+		review.Roster.NameStatus = RosterNameMatched
+		if rosterMajor == "" {
+			review.Outcome, review.ReasonCode, review.Reason = ReviewDependencyPending, "roster_major_missing", "录取名单中的该学号缺少专业，无法完成 AI 专业校验，请重新导入名单或人工处理。"
+			return "", review, false, nil
+		}
 	}
 	evidence, err := s.store.GetMajorEvidence(ctx, review.StudentID.EnrollmentYear, review.StudentID.MajorCode)
 	if err != nil {

@@ -14,11 +14,12 @@ const (
 	MajorCodeOffset         = 6
 	MajorCodeLength         = 3
 	MinimumEvidenceSamples  = 3
-	AutoApprovalRuleVersion = uint64(3)
+	AutoApprovalRuleVersion = uint64(4)
 )
 
 type ReviewOutcome string
 type RosterLookupStatus string
+type RosterNameStatus string
 type MajorCodeDecision string
 type JudgementConfidence string
 type MajorAssessmentRelation string
@@ -35,6 +36,11 @@ const (
 	RosterNotFound      RosterLookupStatus = "not_found"
 	RosterMajorMismatch RosterLookupStatus = "major_mismatch"
 	RosterUnavailable   RosterLookupStatus = "unavailable"
+
+	RosterNameNotChecked RosterNameStatus = "not_checked"
+	RosterNameMatched    RosterNameStatus = "matched"
+	RosterNameMismatch   RosterNameStatus = "mismatch"
+	RosterNameMissing    RosterNameStatus = "missing"
 
 	MajorCodeMatch     MajorCodeDecision = "match"
 	MajorCodeMismatch  MajorCodeDecision = "mismatch"
@@ -96,6 +102,7 @@ type MajorAssessment struct {
 
 type RosterAssessment struct {
 	Status         RosterLookupStatus `json:"status"`
+	NameStatus     RosterNameStatus   `json:"name_status,omitempty"`
 	DatasetVersion *string            `json:"dataset_version,omitempty"`
 }
 
@@ -213,6 +220,7 @@ type AdmissionRosterRecord struct {
 	Configured     bool
 	Found          bool
 	DatasetVersion string
+	Name           string
 	Major          string
 }
 

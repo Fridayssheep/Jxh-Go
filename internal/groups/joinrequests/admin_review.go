@@ -182,22 +182,63 @@ func parseAdmissionRoster(fileName string, data []byte) ([]AdmissionRosterEntry,
 	return admissionEntriesFromRows(rows)
 }
 
+func matchesStudentID(header string) bool {
+	return strings.Contains(header, "学号") ||
+		strings.Contains(header, "student") && strings.Contains(header, "id")
+}
+
+func matchesName(header string) bool {
+	if strings.Contains(header, "姓名") {
+		return true
+	}
+	if !strings.Contains(header, "name") {
+		return false
+	}
+	return !strings.Contains(header, "filename") && !strings.Contains(header, "username") &&
+		!strings.Contains(header, "nickname") && !strings.Contains(header, "pathname")
+}
+
+func matchesMajor(header string) bool {
+	return strings.Contains(header, "专业") || strings.Contains(header, "major")
+}
+
 func admissionEntriesFromRows(rows [][]string) ([]AdmissionRosterEntry, error) {
 	headers := make(map[string]int)
 	for index, header := range rows[0] {
 		header = strings.TrimSpace(strings.TrimPrefix(header, "\ufeff"))
-		switch strings.ToLower(header) {
-		case "学号", "student_id", "student id":
-			headers["student_id"] = index
-		case "姓名", "name", "student_name":
-			headers["name"] = index
-		case "专业", "major":
-			headers["major"] = index
+		headerLower := strings.ToLower(header)
+		var matched []string
+		if matchesStudentID(headerLower) {
+			matched = append(matched, "student_id")
+		}
+		if matchesName(headerLower) {
+			matched = append(matched, "name")
+		}
+		if matchesMajor(headerLower) {
+			matched = append(matched, "major")
+		}
+		if len(matched) > 1 {
+			return nil, rosterValidationError(1, header, fmt.Sprintf("表头%q同时匹配多个字段：%s", header, strings.Join(matched, "、")))
+		}
+		if len(matched) == 1 {
+			field := matched[0]
+			if _, exists := headers[field]; exists {
+				return nil, rosterValidationError(1, header, fmt.Sprintf("多个列匹配同一字段%q，请保留一个", field))
+			}
+			headers[field] = index
 		}
 	}
 	studentIDColumn, ok := headers["student_id"]
 	if !ok {
-		return nil, rosterValidationError(1, "student_id", "缺少“学号”或 student_id 表头")
+		return nil, rosterValidationError(1, "student_id", "缺少学号列（表头应包含“学号”或“student id”等关键词）")
+	}
+	nameColumn, ok := headers["name"]
+	if !ok {
+		return nil, rosterValidationError(1, "name", "缺少姓名列（表头应包含“姓名”或“name”等关键词）")
+	}
+	majorColumn, ok := headers["major"]
+	if !ok {
+		return nil, rosterValidationError(1, "major", "缺少专业列（表头应包含“专业”或“major”等关键词）")
 	}
 	seen := make(map[string]struct{}, len(rows)-1)
 	entries := make([]AdmissionRosterEntry, 0, len(rows)-1)
@@ -215,20 +256,13 @@ func admissionEntriesFromRows(rows [][]string) ([]AdmissionRosterEntry, error) {
 			return nil, rosterValidationError(rowNumber, "student_id", "学号在文件中重复")
 		}
 		seen[studentID] = struct{}{}
-		entry := AdmissionRosterEntry{StudentID: studentID}
-		// These are column indexes, deliberately not named "index" so they cannot be
-		// confused with the row index the loop above binds.
-		if column, exists := headers["name"]; exists {
-			entry.Name = rowValue(row, column)
-			if entry.Name != "" && utf8.RuneCountInString(entry.Name) > 64 {
-				return nil, rosterValidationError(rowNumber, "name", "姓名不能超过 64 个字符")
-			}
+		entry := AdmissionRosterEntry{StudentID: studentID, Name: rowValue(row, nameColumn)}
+		if !validApplicantName(entry.Name) {
+			return nil, rosterValidationError(rowNumber, "name", "姓名必须为 1 至 16 个字符、至少包含一个文字且不能包含数字")
 		}
-		if column, exists := headers["major"]; exists {
-			entry.Major = rowValue(row, column)
-			if entry.Major != "" && !validApplicantMajor(entry.Major) {
-				return nil, rosterValidationError(rowNumber, "major", "专业名称格式无效")
-			}
+		entry.Major = rowValue(row, majorColumn)
+		if !validApplicantMajor(entry.Major) {
+			return nil, rosterValidationError(rowNumber, "major", "专业名称不能为空且必须包含文字或数字")
 		}
 		entries = append(entries, entry)
 	}

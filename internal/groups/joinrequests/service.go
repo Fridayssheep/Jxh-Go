@@ -532,7 +532,7 @@ func (s *Service) scheduleEvidenceIndex(requestID string) {
 func (s *Service) PrepareAutomaticReview(ctx context.Context) error {
 	mutation := MutationContext{
 		Actor:   audit.Actor{Type: audit.ActorSystem, DisplayName: "automatic_review_bootstrap"},
-		Request: auth.MutationContext{RequestID: "automatic-review-v3-bootstrap"}, OccurredAt: s.now().UTC(),
+		Request: auth.MutationContext{RequestID: "automatic-review-v4-bootstrap"}, OccurredAt: s.now().UTC(),
 	}
 	if _, err := s.store.RebuildMajorEvidence(ctx, EvidenceRebuildMutation{Context: mutation}); err != nil {
 		return fmt.Errorf("prepare automatic review evidence: %w", err)

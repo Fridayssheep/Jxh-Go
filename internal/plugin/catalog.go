@@ -140,6 +140,13 @@ func (c *Catalog) reloadLocked() {
 			continue
 		}
 		directory := entry.Name()
+		if _, statErr := os.Stat(filepath.Join(realRoot, directory, "plugin.yaml")); statErr != nil {
+			if errors.Is(statErr, os.ErrNotExist) {
+				continue
+			}
+			c.invalid = append(c.invalid, Invalid{Directory: directory, Error: "inspect plugin.yaml failed"})
+			continue
+		}
 		manifest, parseErr := c.loadManifest(realRoot, directory)
 		if parseErr != nil {
 			c.invalid = append(c.invalid, Invalid{Directory: directory, Error: parseErr.Error()})

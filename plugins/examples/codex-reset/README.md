@@ -5,7 +5,7 @@
 ## 目录
 
 ```text
-plugins/codex-reset/
+plugins/examples/codex-reset/
   plugin.yaml   # 插件 manifest，bot 会自动发现
   main.py       # 插件进程
 ```
@@ -30,7 +30,7 @@ services:
     image: python:3.12-alpine
     command: python /app/main.py
     volumes:
-      - ./plugins/codex-reset:/app:ro
+      - ./plugins/examples/codex-reset:/app:ro
       - ./data/codex-reset:/state
     environment:
       JXH_GATEWAY_URL: http://bot:8091
@@ -43,7 +43,7 @@ services:
 
 启动后：
 
-1. bot 自动发现 `plugins/codex-reset/plugin.yaml`，不需要重启；
+1. bot 自动发现 `plugins/examples/codex-reset/plugin.yaml`，不需要重启；
 2. 管理端侧边栏出现「Codex 重置提醒」；
 3. 在「群启用」里为需要的群打开开关；
 4. 插件只向已启用的群发送消息，网关会拒绝未启用的群。

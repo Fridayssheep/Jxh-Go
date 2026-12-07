@@ -227,7 +227,7 @@ bot 只处理明确 @bot 的 `/admin` 命令，并会在每次执行 `/admin` �
 
 非 QQ 核心能力可以通过外部插件扩展，不需要重新编译或重启 bot。插件是独立进程/容器，只通过内部 Plugin Gateway 发消息；manifest 放在 `plugins/<id>/plugin.yaml`，bot 会自动发现。
 
-完整字段、Gateway API 和排障见 [`plugins/README.md`](plugins/README.md)，示例见 [`plugins/codex-reset`](plugins/codex-reset)。
+完整字段、Gateway API 和排障见 [`plugins/README.md`](plugins/README.md)，示例见 [`plugins/examples/codex-reset`](plugins/examples/codex-reset)。
 
 插件边界：
 

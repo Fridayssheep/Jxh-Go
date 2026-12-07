@@ -306,7 +306,7 @@ func (h *PluginHandlers) mapPlugin(view plugin.PluginView) pluginDTO {
 	}
 	commands := make([]pluginCommandDTO, 0, len(view.Manifest.Commands))
 	for _, command := range view.Manifest.Commands {
-		aliases := append([]string(nil), command.Aliases...)
+		aliases := append([]string{}, command.Aliases...)
 		commands = append(commands, pluginCommandDTO{
 			Name: command.Name, Aliases: aliases, Description: command.Description,
 			Permission: command.Permission, RequireMention: command.RequireMention,

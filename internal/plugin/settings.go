@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"sort"
 	"strconv"
 	"strings"
@@ -61,6 +62,7 @@ type UpdateSettingMutation struct {
 }
 
 type settingsSnapshot struct {
+	ready  bool
 	global map[string]bool
 	groups map[string]map[int64]bool
 }
@@ -76,7 +78,7 @@ func NewSettingsRuntime() *SettingsRuntime {
 }
 
 func (r *SettingsRuntime) Replace(settings []Setting) {
-	next := &settingsSnapshot{global: map[string]bool{}, groups: map[string]map[int64]bool{}}
+	next := &settingsSnapshot{ready: true, global: map[string]bool{}, groups: map[string]map[int64]bool{}}
 	for _, setting := range settings {
 		if setting.ScopeType == ScopeGlobal {
 			next.global[setting.PluginID] = setting.Enabled
@@ -97,8 +99,10 @@ func (r *SettingsRuntime) Replace(settings []Setting) {
 
 func (r *SettingsRuntime) Enabled(pluginID string, groupID int64, fallback bool) bool {
 	state := r.state.Load()
-	if state == nil {
-		return fallback
+	if state == nil || !state.ready {
+		// Fail closed until the first successful database load. Otherwise a
+		// transient startup failure would silently enable default_enabled plugins.
+		return false
 	}
 	if groupsForPlugin, ok := state.groups[pluginID]; ok {
 		if enabled, exists := groupsForPlugin[groupID]; exists {
@@ -171,12 +175,37 @@ func (s *Service) Catalog() *Catalog {
 }
 
 func (s *Service) Reload(ctx context.Context) error {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	return s.reloadLocked(ctx)
+}
+
+func (s *Service) reloadLocked(ctx context.Context) error {
 	settings, err := s.store.LoadAllPluginSettings(ctx)
 	if err != nil {
 		return fmt.Errorf("load plugin settings: %w", err)
 	}
 	s.runtime.Replace(settings)
 	return nil
+}
+
+// Run periodically refreshes the in-memory enablement cache so a failed reload
+// after a successful database write cannot leave the gateway stale forever.
+func (s *Service) Run(ctx context.Context) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			reloadCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			if err := s.Reload(reloadCtx); err != nil && ctx.Err() == nil {
+				log.Printf("reload plugin settings failed: %v", err)
+			}
+			cancel()
+		}
+	}
 }
 
 func (s *Service) Enabled(pluginID string, groupID int64) bool {
@@ -432,9 +461,11 @@ func (s *Service) update(ctx context.Context, principal auth.Principal, pluginID
 	if err != nil {
 		return Setting{}, fmt.Errorf("update plugin setting: %w", err)
 	}
-	if err := s.Reload(ctx); err != nil {
-		return Setting{}, err
+	reloadCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := s.reloadLocked(reloadCtx); err != nil {
+		log.Printf("reload plugin settings after update failed: %v", err)
 	}
+	cancel()
 	return setting, nil
 }
 

@@ -387,9 +387,14 @@ func buildApplication(
 		}
 		components = append(components, pluginGatewayComponent)
 	}
-	components = append(components, app.Component{
-		Name: "plugin-runtime", Run: func(ctx context.Context) error { pluginRuntime.Run(ctx); return nil },
-	})
+	components = append(components,
+		app.Component{
+			Name: "plugin-runtime", Run: func(ctx context.Context) error { pluginRuntime.Run(ctx); return nil },
+		},
+		app.Component{
+			Name: "plugin-settings-refresh", Run: func(ctx context.Context) error { pluginService.Run(ctx); return nil },
+		},
+	)
 	if managementBackend != nil {
 		components = append(components,
 			app.Component{Name: "join-request-auto-approver", Run: workerHealth.Wrap(func(ctx context.Context) error {

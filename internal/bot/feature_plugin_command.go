@@ -50,9 +50,12 @@ func (p *Pipeline) handlePluginCommand(ctx context.Context, msg GroupMessage) (b
 	go func() {
 		defer p.pluginRuntime.ReleaseCommand(manifest.ID)
 		defer safego.Recover("plugin command")
-		actorRole, authorized, err := p.pluginCommandActor(ctx, sender, msg, command.Permission)
+		actorRole, authorized, replied, err := p.pluginCommandActor(ctx, sender, msg, command.Permission)
 		if err != nil {
 			log.Printf("plugin command permission check failed plugin=%s group=%d: %v", manifest.ID, msg.GroupID, err)
+			return
+		}
+		if replied {
 			return
 		}
 		if !authorized {
@@ -80,31 +83,31 @@ func (p *Pipeline) handlePluginCommand(ctx context.Context, msg GroupMessage) (b
 	return true, nil
 }
 
-func (p *Pipeline) pluginCommandActor(ctx context.Context, sender Sender, msg GroupMessage, permission plugin.CommandPermission) (string, bool, error) {
+func (p *Pipeline) pluginCommandActor(ctx context.Context, sender Sender, msg GroupMessage, permission plugin.CommandPermission) (string, bool, bool, error) {
 	switch permission {
 	case plugin.PermissionGroupAdmin:
 		role, err := sender.GetGroupMemberRole(ctx, msg.GroupID, msg.UserID)
 		if err != nil {
 			log.Printf("query plugin command actor role failed: group=%d user=%d", msg.GroupID, msg.UserID)
-			return "", false, sender.SendGroupText(ctx, msg.GroupID, "暂时无法确认群身份，请稍后重试")
+			return "", false, true, sender.SendGroupText(ctx, msg.GroupID, "暂时无法确认群身份，请稍后重试")
 		}
 		normalized, ok := commands.NormalizeGroupRole(role)
 		if !ok {
 			log.Printf("query plugin command actor role returned invalid role: group=%d user=%d", msg.GroupID, msg.UserID)
-			return "", false, sender.SendGroupText(ctx, msg.GroupID, "暂时无法确认群身份，请稍后重试")
+			return "", false, true, sender.SendGroupText(ctx, msg.GroupID, "暂时无法确认群身份，请稍后重试")
 		}
-		return string(normalized), commands.IsNativeGroupAdmin(normalized), nil
+		return string(normalized), commands.IsNativeGroupAdmin(normalized), false, nil
 	case plugin.PermissionMaintainer:
 		if p.maintenanceAllowlist == nil {
-			return "maintainer", false, nil
+			return "maintainer", false, false, nil
 		}
 		allowed, err := p.maintenanceAllowlist.Contains(ctx, msg.GroupID, msg.UserID)
 		if err != nil {
 			log.Printf("query plugin command maintenance allowlist failed: group=%d user=%d", msg.GroupID, msg.UserID)
-			return "", false, err
+			return "", false, false, err
 		}
-		return "maintainer", allowed, nil
+		return "maintainer", allowed, false, nil
 	default:
-		return "member", true, nil
+		return "member", true, false, nil
 	}
 }

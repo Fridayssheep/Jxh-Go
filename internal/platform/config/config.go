@@ -21,6 +21,7 @@ type Config struct {
 	AI             AIConfig        `yaml:"ai"`
 	Quote          QuoteConfig     `yaml:"quote"`
 	Scheduler      SchedulerConfig `yaml:"scheduler"`
+	Plugins        PluginsConfig   `yaml:"plugins"`
 }
 
 type BotRestartMode string
@@ -106,6 +107,20 @@ type SchedulerConfig struct {
 	Timezone string `yaml:"timezone"`
 }
 
+type PluginsConfig struct {
+	Dir              string              `yaml:"dir"`
+	Gateway          PluginGatewayConfig `yaml:"gateway"`
+	CommandTimeoutMS int                 `yaml:"command_timeout_ms"`
+	ObserveQueue     int                 `yaml:"observe_queue"`
+}
+
+type PluginGatewayConfig struct {
+	Addr          string `yaml:"addr"`
+	Token         string `yaml:"token"`
+	MaxConcurrent int    `yaml:"max_concurrent"`
+	TimeoutSec    int    `yaml:"timeout_sec"`
+}
+
 func Load(path string) (Config, error) {
 	var data []byte
 	var err error
@@ -185,6 +200,10 @@ func Default() Config {
 		},
 		Quote:     QuoteConfig{BaseURL: "http://quote:5000", TimeoutSec: 10},
 		Scheduler: SchedulerConfig{Timezone: "Asia/Shanghai"},
+		Plugins: PluginsConfig{
+			Dir: "./plugins", CommandTimeoutMS: 1500, ObserveQueue: 64,
+			Gateway: PluginGatewayConfig{Addr: "0.0.0.0:8091", MaxConcurrent: 4, TimeoutSec: 10},
+		},
 	}
 }
 
@@ -299,6 +318,21 @@ func applyEnv(cfg *Config) error {
 	override("JXH_AI_BASE_URL", func(v string) { cfg.AI.BaseURL = v })
 	override("JXH_AI_API_KEY", func(v string) { cfg.AI.APIKey = v })
 	override("JXH_AI_MODEL", func(v string) { cfg.AI.Model = v })
+	override("JXH_PLUGIN_DIR", func(v string) { cfg.Plugins.Dir = v })
+	override("JXH_PLUGIN_GATEWAY_ADDR", func(v string) { cfg.Plugins.Gateway.Addr = v })
+	override("JXH_PLUGIN_GATEWAY_TOKEN", func(v string) { cfg.Plugins.Gateway.Token = v })
+	if err := overrideInt("JXH_PLUGIN_GATEWAY_MAX_CONCURRENT", func(v int) { cfg.Plugins.Gateway.MaxConcurrent = v }); err != nil {
+		return err
+	}
+	if err := overrideInt("JXH_PLUGIN_GATEWAY_TIMEOUT_SEC", func(v int) { cfg.Plugins.Gateway.TimeoutSec = v }); err != nil {
+		return err
+	}
+	if err := overrideInt("JXH_PLUGIN_COMMAND_TIMEOUT_MS", func(v int) { cfg.Plugins.CommandTimeoutMS = v }); err != nil {
+		return err
+	}
+	if err := overrideInt("JXH_PLUGIN_OBSERVE_QUEUE", func(v int) { cfg.Plugins.ObserveQueue = v }); err != nil {
+		return err
+	}
 	if err := overrideBool("JXH_AI_THINKING_ENABLED", func(v bool) { cfg.AI.ThinkingEnabled = v }); err != nil {
 		return err
 	}

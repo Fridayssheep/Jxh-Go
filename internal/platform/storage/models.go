@@ -60,3 +60,24 @@ type GroupJoinRequest struct {
 func (GroupJoinRequest) TableName() string {
 	return "group_join_requests"
 }
+
+type PluginSetting struct {
+	PluginID             string    `gorm:"column:plugin_id;primaryKey"`
+	ScopeType            string    `gorm:"column:scope_type;primaryKey"`
+	GroupID              *int64    `gorm:"column:group_id"`
+	ScopeKey             int64     `gorm:"column:scope_key;->;primaryKey"`
+	Enabled              bool      `gorm:"column:enabled"`
+	SettingsJSON         []byte    `gorm:"column:settings_json"`
+	Revision             uint64    `gorm:"column:revision"`
+	UpdatedByType        string    `gorm:"column:updated_by_type"`
+	UpdatedByUserID      *string   `gorm:"column:updated_by_user_id"`
+	UpdatedByQQUserID    *string   `gorm:"column:updated_by_qq_user_id"`
+	UpdatedByDisplayName string    `gorm:"column:updated_by_display_name"`
+	UpdatedByRole        *string   `gorm:"column:updated_by_role"`
+	CreatedAt            time.Time `gorm:"column:created_at"`
+	UpdatedAt            time.Time `gorm:"column:updated_at"`
+}
+
+func (PluginSetting) TableName() string {
+	return "plugin_settings"
+}

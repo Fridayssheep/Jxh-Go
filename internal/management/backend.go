@@ -28,6 +28,7 @@ import (
 	"github.com/zjutjh/jxh-go/internal/platform/health"
 	"github.com/zjutjh/jxh-go/internal/platform/napcat"
 	"github.com/zjutjh/jxh-go/internal/platform/telemetry"
+	"github.com/zjutjh/jxh-go/internal/plugin"
 )
 
 const (
@@ -74,6 +75,7 @@ type Options struct {
 	Random              io.Reader
 	Logger              *log.Logger
 	MajorCodeJudge      joinrequests.MajorCodeJudge
+	Plugins             *plugin.Service
 }
 
 type Backend struct {
@@ -88,6 +90,7 @@ type Backend struct {
 	Groups         *groups.Service
 	Knowledge      *knowledgeadmin.Service
 	System         *system.Service
+	Plugins        *plugin.Service
 }
 
 func (b *Backend) Close() {
@@ -116,7 +119,8 @@ func (b *Backend) Close() {
 
 func NewBackend(options Options) (*Backend, error) {
 	if options.Context == nil || options.Store == nil || options.Gateway == nil || options.Health == nil ||
-		options.SettingsRuntime == nil || options.KnowledgeStore == nil || options.KnowledgeReloader == nil || options.Location == nil {
+		options.SettingsRuntime == nil || options.KnowledgeStore == nil || options.KnowledgeReloader == nil || options.Location == nil ||
+		options.Plugins == nil {
 		return nil, fmt.Errorf("management backend dependencies are required")
 	}
 	if options.Now == nil {
@@ -289,7 +293,7 @@ func NewBackend(options Options) (*Backend, error) {
 		Auth: authService, Users: adminService, Audit: auditService, Overview: overviewService,
 		Groups: groupService, Settings: settingsService, JoinRequests: joinRequestService,
 		ScheduledJobs: scheduledJobService, Knowledge: knowledgeService, Analytics: analyticsService,
-		Commands: customCommandService, System: systemService, Events: hub,
+		Commands: customCommandService, System: systemService, Plugins: options.Plugins, Events: hub,
 	})
 	if err != nil {
 		return fail(fmt.Errorf("create management router: %w", err))
@@ -302,7 +306,7 @@ func NewBackend(options Options) (*Backend, error) {
 		AdminServer: server, Events: hub, Settings: settingsService, JoinRequests: joinRequestService,
 		ScheduledJobs: scheduledJobService, CustomCommands: customCommandService,
 		Telemetry: telemetryService, Maintenance: maintenance, Groups: groupService,
-		Knowledge: knowledgeService, System: systemService,
+		Knowledge: knowledgeService, System: systemService, Plugins: options.Plugins,
 	}, nil
 }
 

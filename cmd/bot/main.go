@@ -35,6 +35,7 @@ import (
 	"github.com/zjutjh/jxh-go/internal/platform/napcat"
 	"github.com/zjutjh/jxh-go/internal/platform/storage"
 	"github.com/zjutjh/jxh-go/internal/platform/telemetry"
+	"github.com/zjutjh/jxh-go/internal/plugin"
 	"gorm.io/gorm"
 )
 
@@ -209,6 +210,16 @@ func buildApplication(
 		return nil, fmt.Errorf("initialize knowledge runtime: %w", err)
 	}
 	settingsRuntime := settings.NewDefaultRuntime()
+	pluginService, err := plugin.NewService(plugin.Options{
+		Catalog: plugin.NewCatalog(cfg.Plugins.Dir), Store: store, Groups: store,
+		Status: plugin.NewStatusRegistry(), Now: now,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("initialize plugin service: %w", err)
+	}
+	if err := pluginService.Reload(ctx); err != nil {
+		log.Printf("load plugin settings failed: %v", err)
+	}
 	scheduleLocation := schedulerLocation(cfg)
 	triggerStats := triggerstats.NewService(store, triggerstats.Options{
 		Now:            now,
@@ -237,7 +248,7 @@ func buildApplication(
 			Context: ctx, Config: cfg, Store: store, Gateway: napcatGateway, Health: healthService,
 			SettingsRuntime: settingsRuntime, KnowledgeStore: knowledgeRuntime, KnowledgeReloader: knowledgeRuntime,
 			BotRestartScheduler: restartCoordinator, Location: location, Now: now, Logger: log.Default(),
-			MajorCodeJudge: majorCodeJudge,
+			MajorCodeJudge: majorCodeJudge, Plugins: pluginService,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("initialize management backend: %w", err)

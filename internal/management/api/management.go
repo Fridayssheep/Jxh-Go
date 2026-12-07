@@ -29,6 +29,7 @@ type ManagementOptions struct {
 	Analytics     AnalyticsOperations
 	Commands      CommandOperations
 	System        SystemOperations
+	Plugins       PluginOperations
 	Events        ManagementEvents
 }
 
@@ -39,7 +40,8 @@ type routeRegistrar interface {
 func NewManagementRouter(options ManagementOptions) (*Router, error) {
 	if options.Auth == nil || options.Users == nil || options.Audit == nil || options.Overview == nil ||
 		options.Groups == nil || options.Settings == nil || options.JoinRequests == nil || options.ScheduledJobs == nil ||
-		options.Knowledge == nil || options.Analytics == nil || options.Commands == nil || options.System == nil || options.Events == nil {
+		options.Knowledge == nil || options.Analytics == nil || options.Commands == nil || options.System == nil ||
+		options.Plugins == nil || options.Events == nil {
 		return nil, fmt.Errorf("complete admin operation dependencies are required")
 	}
 	options.Middleware.Authenticator = options.Auth
@@ -96,6 +98,10 @@ func NewManagementRouter(options ManagementOptions) (*Router, error) {
 	if err != nil {
 		return nil, err
 	}
+	pluginHandlers, err := NewPluginHandlers(options.Plugins)
+	if err != nil {
+		return nil, err
+	}
 	eventsHandler, err := NewEventsHandler(options.Events, options.Auth, options.SSEHeartbeat)
 	if err != nil {
 		return nil, err
@@ -104,7 +110,7 @@ func NewManagementRouter(options ManagementOptions) (*Router, error) {
 	registrars := []routeRegistrar{
 		authHandlers, userHandlers, auditHandlers, overviewHandler, groupHandlers, settingsHandlers,
 		joinRequestHandlers, scheduledJobHandlers, knowledgeHandlers, analyticsHandlers,
-		commandHandlers, systemHandlers, eventsHandler,
+		commandHandlers, systemHandlers, pluginHandlers, eventsHandler,
 	}
 	for _, registrar := range registrars {
 		if err := registrar.Register(router); err != nil {

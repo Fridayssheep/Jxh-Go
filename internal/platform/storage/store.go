@@ -250,17 +250,19 @@ func (s *Store) FailGroupJoinRequestAI(ctx context.Context, id uint64, maxAttemp
 	// Only schedule an automatic retry when the group enables it and still has
 	// budget left. Otherwise the failed request keeps a due time that nothing
 	// will ever consume, which the manager renders as a phantom retry plan.
+	// Single-table UPDATE guarantees left-to-right SET evaluation in MySQL. The
+	// policy values are read with scalar subqueries instead of a multi-table
+	// JOIN, whose SET evaluation order is unspecified.
 	return s.db.WithContext(ctx).Exec(
-		`UPDATE group_join_requests AS request
-LEFT JOIN group_join_policies AS policy ON policy.group_id = request.group_id
-SET request.ai_parse_status = IF(request.ai_parse_attempts + 1 >= ?, ?, ?),
-    request.ai_parse_retry_after = IF(
-        request.ai_parse_attempts + 1 >= ? AND
-        policy.ai_retry_enabled = TRUE AND
-        request.ai_parse_retries < policy.ai_retry_max_attempts,
-        DATE_ADD(?, INTERVAL LEAST(360, CAST(5 * POW(2, request.ai_parse_retries) AS UNSIGNED)) MINUTE), NULL),
-    request.ai_parse_attempts = request.ai_parse_attempts + 1
-WHERE request.id = ? AND request.ai_parse_status = ?`,
+		`UPDATE group_join_requests
+SET ai_parse_status = IF(ai_parse_attempts + 1 >= ?, ?, ?),
+    ai_parse_retry_after = IF(
+        ai_parse_attempts + 1 >= ? AND
+        COALESCE((SELECT ai_retry_enabled FROM group_join_policies WHERE group_id = group_join_requests.group_id), FALSE) = TRUE AND
+        ai_parse_retries < COALESCE((SELECT ai_retry_max_attempts FROM group_join_policies WHERE group_id = group_join_requests.group_id), 0),
+        DATE_ADD(?, INTERVAL LEAST(360, CAST(5 * POW(2, ai_parse_retries) AS UNSIGNED)) MINUTE), NULL),
+    ai_parse_attempts = ai_parse_attempts + 1
+WHERE id = ? AND ai_parse_status = ?`,
 		maxAttempts, grouprequest.AIParseFailed, grouprequest.AIParsePending,
 		maxAttempts, at.UTC(), id, grouprequest.AIParsePending,
 	).Error

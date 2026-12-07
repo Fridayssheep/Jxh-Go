@@ -180,25 +180,40 @@ func pluginSettingAuditSnapshot(model PluginSetting, exists bool) map[string]any
 
 func (s *Store) ListPluginGroups(ctx context.Context, query plugin.GroupListQuery) (plugin.GroupPageInfo, error) {
 	limit := query.Limit
-	if limit <= 0 || limit > 500 {
+	if limit <= 0 {
+		limit = 200
+	}
+	if limit > 500 {
 		limit = 500
 	}
 	dbQuery := s.db.WithContext(ctx).Where("archived_at IS NULL")
+	if query.Cursor != "" {
+		cursor, err := parseManagerGroupID(query.Cursor)
+		if err != nil {
+			return plugin.GroupPageInfo{}, plugin.ErrInvalidInput
+		}
+		dbQuery = dbQuery.Where("group_id > ?", cursor)
+	}
 	if term := strings.TrimSpace(query.Query); term != "" {
 		pattern := "%" + escapeManagerCoreLike(term) + "%"
 		dbQuery = dbQuery.Where(`name LIKE ? ESCAPE '\\' OR CAST(group_id AS CHAR) LIKE ? ESCAPE '\\'`, pattern, pattern)
 	}
 	var models []managerManagedGroup
-	if err := dbQuery.Order("group_id ASC").Limit(limit).Find(&models).Error; err != nil {
+	if err := dbQuery.Order("group_id ASC").Limit(limit + 1).Find(&models).Error; err != nil {
 		return plugin.GroupPageInfo{}, err
 	}
-	items := make([]plugin.GroupInfo, 0, len(models))
+	page := plugin.GroupPageInfo{Items: make([]plugin.GroupInfo, 0, limit)}
+	if len(models) > limit {
+		page.HasMore = true
+		models = models[:limit]
+		page.NextCursor = strconv.FormatInt(models[len(models)-1].GroupID, 10)
+	}
 	for _, model := range models {
-		items = append(items, plugin.GroupInfo{
+		page.Items = append(page.Items, plugin.GroupInfo{
 			ID: strconv.FormatInt(model.GroupID, 10), Name: model.Name, BotRole: model.BotRole,
 		})
 	}
-	return plugin.GroupPageInfo{Items: items}, nil
+	return page, nil
 }
 
 func (s *Store) GetPluginGroup(ctx context.Context, id string) (plugin.GroupInfo, bool, error) {

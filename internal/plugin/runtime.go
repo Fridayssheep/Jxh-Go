@@ -250,6 +250,9 @@ func (r *Runtime) DispatchCommand(ctx context.Context, manifestID, commandName s
 		result := CommandResult{Handled: parsed.Handled}
 		if parsed.Reply != nil {
 			result.Reply = strings.TrimSpace(parsed.Reply.Text)
+			if runes := []rune(result.Reply); len(runes) > maxPluginTextRunes {
+				result.Reply = string(runes[:maxPluginTextRunes])
+			}
 		}
 		return result, nil
 	}

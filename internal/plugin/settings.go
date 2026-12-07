@@ -38,12 +38,15 @@ type GroupInfo struct {
 }
 
 type GroupListQuery struct {
-	Query string
-	Limit int
+	Query  string
+	Cursor string
+	Limit  int
 }
 
 type GroupPageInfo struct {
-	Items []GroupInfo
+	Items      []GroupInfo
+	NextCursor string
+	HasMore    bool
 }
 
 type GroupStore interface {
@@ -216,27 +219,58 @@ func (s *Service) Enabled(pluginID string, groupID int64) bool {
 	return s.runtime.Enabled(pluginID, groupID, manifest.DefaultEnabled)
 }
 
-func (s *Service) EnabledGroups(pluginID string) []int64 {
+func (s *Service) EnabledGroups(pluginID string) ([]int64, error) {
 	manifest, ok := s.catalog.Get(pluginID)
 	if !ok {
-		return nil
+		return nil, ErrNotFound
 	}
-	page, err := s.groups.ListPluginGroups(context.Background(), GroupListQuery{Limit: 500})
-	if err != nil {
-		return nil
-	}
-	out := make([]int64, 0, len(page.Items))
-	for _, group := range page.Items {
-		groupID, err := strconv.ParseInt(group.ID, 10, 64)
-		if err != nil || groupID <= 0 {
-			continue
+	out := make([]int64, 0)
+	cursor := ""
+	for {
+		page, err := s.groups.ListPluginGroups(context.Background(), GroupListQuery{Cursor: cursor, Limit: 500})
+		if err != nil {
+			return nil, fmt.Errorf("list plugin groups: %w", err)
 		}
-		if s.runtime.Enabled(pluginID, groupID, manifest.DefaultEnabled) {
-			out = append(out, groupID)
+		for _, group := range page.Items {
+			groupID, err := strconv.ParseInt(group.ID, 10, 64)
+			if err != nil || groupID <= 0 {
+				continue
+			}
+			if s.runtime.Enabled(pluginID, groupID, manifest.DefaultEnabled) {
+				out = append(out, groupID)
+			}
 		}
+		if !page.HasMore {
+			break
+		}
+		cursor = page.NextCursor
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
-	return out
+	return out, nil
+}
+
+func (s *Service) countEnabledGroups(ctx context.Context, manifest Manifest) (int, error) {
+	count := 0
+	cursor := ""
+	for {
+		page, err := s.groups.ListPluginGroups(ctx, GroupListQuery{Cursor: cursor, Limit: 500})
+		if err != nil {
+			return 0, fmt.Errorf("list groups for plugins: %w", err)
+		}
+		for _, group := range page.Items {
+			groupID, parseErr := strconv.ParseInt(group.ID, 10, 64)
+			if parseErr != nil {
+				continue
+			}
+			if s.runtime.Enabled(manifest.ID, groupID, manifest.DefaultEnabled) {
+				count++
+			}
+		}
+		if !page.HasMore {
+			return count, nil
+		}
+		cursor = page.NextCursor
+	}
 }
 
 type PluginView struct {
@@ -261,22 +295,12 @@ func (s *Service) List(ctx context.Context, principal auth.Principal) ([]PluginV
 			global[setting.PluginID] = setting
 		}
 	}
-	groupsPage, err := s.groups.ListPluginGroups(ctx, GroupListQuery{Limit: 500})
-	if err != nil {
-		return nil, nil, fmt.Errorf("list groups for plugins: %w", err)
-	}
 	views := make([]PluginView, 0, len(manifests))
 	for _, manifest := range manifests {
 		setting, ok := global[manifest.ID]
-		count := 0
-		for _, group := range groupsPage.Items {
-			groupID, parseErr := strconv.ParseInt(group.ID, 10, 64)
-			if parseErr != nil {
-				continue
-			}
-			if s.runtime.Enabled(manifest.ID, groupID, manifest.DefaultEnabled) {
-				count++
-			}
+		count, countErr := s.countEnabledGroups(ctx, manifest)
+		if countErr != nil {
+			return nil, nil, countErr
 		}
 		views = append(views, PluginView{Manifest: manifest, Global: setting, HasGlobal: ok, EnabledGroupCount: count})
 	}
@@ -302,16 +326,11 @@ func (s *Service) Get(ctx context.Context, principal auth.Principal, pluginID st
 			view.HasGlobal = true
 		}
 	}
-	groupsPage, err := s.groups.ListPluginGroups(ctx, GroupListQuery{Limit: 500})
+	count, err := s.countEnabledGroups(ctx, manifest)
 	if err != nil {
-		return PluginView{}, fmt.Errorf("list groups for plugin: %w", err)
+		return PluginView{}, err
 	}
-	for _, group := range groupsPage.Items {
-		groupID, parseErr := strconv.ParseInt(group.ID, 10, 64)
-		if parseErr == nil && s.runtime.Enabled(pluginID, groupID, manifest.DefaultEnabled) {
-			view.EnabledGroupCount++
-		}
-	}
+	view.EnabledGroupCount = count
 	return view, nil
 }
 
@@ -349,29 +368,6 @@ func (s *Service) ListGroups(ctx context.Context, principal auth.Principal, plug
 		return GroupPage{}, fmt.Errorf("load plugin settings: %w", err)
 	}
 	global, groupSettings := splitPluginSettings(settings)
-	page, err := s.groups.ListPluginGroups(ctx, GroupListQuery{Query: strings.TrimSpace(query.Query), Limit: 500})
-	if err != nil {
-		return GroupPage{}, fmt.Errorf("list groups: %w", err)
-	}
-	items := make([]GroupState, 0, len(page.Items))
-	for _, group := range page.Items {
-		groupID, parseErr := strconv.ParseInt(group.ID, 10, 64)
-		if parseErr != nil {
-			continue
-		}
-		state := resolveGroupState(manifest, group, groupID, global, groupSettings)
-		if query.Enabled != nil && state.Enabled != *query.Enabled {
-			continue
-		}
-		if query.Source != "" && state.Source != query.Source {
-			continue
-		}
-		if query.Cursor != "" && group.ID <= query.Cursor {
-			continue
-		}
-		items = append(items, state)
-	}
-	sort.Slice(items, func(i, j int) bool { return items[i].Group.ID < items[j].Group.ID })
 	limit := query.Limit
 	if limit <= 0 {
 		limit = 50
@@ -379,11 +375,48 @@ func (s *Service) ListGroups(ctx context.Context, principal auth.Principal, plug
 	if limit > 200 {
 		limit = 200
 	}
-	result := GroupPage{Items: items}
-	if len(items) > limit {
-		result.HasMore = true
-		result.Items = items[:limit]
-		result.NextCursor = items[limit-1].Group.ID
+	cursor := query.Cursor
+	result := GroupPage{Items: make([]GroupState, 0, limit)}
+	for {
+		chunk, err := s.groups.ListPluginGroups(ctx, GroupListQuery{
+			Query: strings.TrimSpace(query.Query), Cursor: cursor, Limit: 200,
+		})
+		if err != nil {
+			return GroupPage{}, fmt.Errorf("list groups: %w", err)
+		}
+		for _, group := range chunk.Items {
+			if query.Cursor != "" && group.ID <= query.Cursor {
+				continue
+			}
+			groupID, parseErr := strconv.ParseInt(group.ID, 10, 64)
+			if parseErr != nil {
+				continue
+			}
+			state := resolveGroupState(manifest, group, groupID, global, groupSettings)
+			if query.Enabled != nil && state.Enabled != *query.Enabled {
+				continue
+			}
+			if query.Source != "" && state.Source != query.Source {
+				continue
+			}
+			result.Items = append(result.Items, state)
+			if len(result.Items) > limit {
+				break
+			}
+		}
+		if len(result.Items) > limit {
+			result.Items = result.Items[:limit]
+			result.HasMore = true
+			result.NextCursor = result.Items[len(result.Items)-1].Group.ID
+			break
+		}
+		if !chunk.HasMore {
+			break
+		}
+		cursor = chunk.NextCursor
+	}
+	if result.HasMore && result.NextCursor == "" {
+		result.NextCursor = result.Items[len(result.Items)-1].Group.ID
 	}
 	return result, nil
 }

@@ -158,7 +158,16 @@ func (g *Gateway) groups(w http.ResponseWriter, r *http.Request) {
 		writePluginError(w, http.StatusNotFound, "plugin_not_found")
 		return
 	}
-	writePluginJSON(w, http.StatusOK, map[string]any{"groups": g.settings.EnabledGroups(pluginID)})
+	groups, err := g.settings.EnabledGroups(pluginID)
+	if err != nil {
+		g.logger.Printf("list plugin enabled groups failed plugin=%s: %v", pluginID, err)
+		writePluginError(w, http.StatusInternalServerError, "groups_unavailable")
+		return
+	}
+	if groups == nil {
+		groups = []int64{}
+	}
+	writePluginJSON(w, http.StatusOK, map[string]any{"groups": groups})
 }
 
 type pluginMessageRequest struct {

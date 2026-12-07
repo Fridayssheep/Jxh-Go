@@ -290,19 +290,20 @@ func buildApplication(
 		healthService.SetQuote(health.ComponentStatus{Code: "not_configured", CheckedAt: checkedAt})
 	}
 	pipeline := bot.NewPipeline(bot.Options{
-		Sender:         napcatGateway,
-		Knowledge:      knowledgeIndex,
-		AI:             aiSvc,
-		Reloader:       knowledgeRuntime,
-		Admin:          commands.NewAdminHandler(store, scheduleLocation),
-		Quote:          quoteClient,
-		GroupRequests:  groupRequests,
-		TriggerStats:   triggerStats,
-		LinkCleaner:    linkcleaner.NewService(),
-		Settings:       settingsRuntime,
-		CustomCommands: customCommands,
-		Telemetry:      telemetryRecorder,
-		Plugins:        pluginRuntime,
+		Sender:               napcatGateway,
+		Knowledge:            knowledgeIndex,
+		AI:                   aiSvc,
+		Reloader:             knowledgeRuntime,
+		Admin:                commands.NewAdminHandler(store, scheduleLocation),
+		Quote:                quoteClient,
+		GroupRequests:        groupRequests,
+		TriggerStats:         triggerStats,
+		LinkCleaner:          linkcleaner.NewService(),
+		Settings:             settingsRuntime,
+		CustomCommands:       customCommands,
+		Telemetry:            telemetryRecorder,
+		Plugins:              pluginRuntime,
+		MaintenanceAllowlist: botMaintenanceAllowlist{store: store},
 	})
 	schedulerOptions := scheduler.RuntimeOptions{
 		Store: store, Send: pipeline.SendGroupText, Location: scheduleLocation, Logf: log.Printf,
@@ -486,6 +487,14 @@ func pluginGatewayConfigured(configuration config.PluginGatewayConfig) bool {
 		}
 	}
 	return false
+}
+
+type botMaintenanceAllowlist struct {
+	store *storage.Store
+}
+
+func (a botMaintenanceAllowlist) Contains(ctx context.Context, _ int64, userID int64) (bool, error) {
+	return a.store.ContainsMaintenanceQQ(ctx, userID)
 }
 
 func adminHTTPConfigured(configuration config.AdminConfig) bool {

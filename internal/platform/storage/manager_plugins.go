@@ -216,3 +216,14 @@ func (s *Store) GetPluginGroup(ctx context.Context, id string) (plugin.GroupInfo
 	}
 	return plugin.GroupInfo{ID: strconv.FormatInt(model.GroupID, 10), Name: model.Name, BotRole: model.BotRole}, true, nil
 }
+
+// ContainsMaintenanceQQ reports whether an enabled admin account has bound the
+// given QQ user as a maintenance identity. Group ID is intentionally unused:
+// maintenance identities are global.
+func (s *Store) ContainsMaintenanceQQ(ctx context.Context, userID int64) (bool, error) {
+	var count int64
+	err := s.db.WithContext(ctx).Model(&managerAdminUser{}).
+		Where("qq_user_id = ? AND enabled = ? AND deleted_at IS NULL", strconv.FormatInt(userID, 10), true).
+		Count(&count).Error
+	return count > 0, err
+}

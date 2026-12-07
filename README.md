@@ -33,6 +33,10 @@ Jxh-Go 是精弘 QQ 群助手的 Go 重构版本，面向浙江工业大学相�
 
 本地使用 compose 部署只需要 Docker Compose；如果需要本地运行/调试 bot（make run / go run），还需要 Go 1.25+。`docker-compose.yaml` 会一次启动 MySQL、NapCat、引用图服务、bot 和前端管理面板。
 
+### 升级提示：OneBot token 默认值
+
+Compose 不再提供 `change-me` 的 OneBot token 默认值。升级已有部署时，必须在 `.env` 中显式设置 `JXH_ONEBOT_TOKEN`，并确保 NapCat WebSocket token 与之完全一致。旧部署如果依赖原来的 `change-me` 默认值，升级后会连接失败。token 为空或以 `change-me` 开头时，bot 会打印警告但不会拒绝启动。
+
 ### 2. 准备配置
 
 本地运行时复制示例配置：

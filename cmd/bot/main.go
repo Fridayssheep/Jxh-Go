@@ -75,6 +75,7 @@ func mainResultWithDependencies(arguments []string, dependencies mainDependencie
 		log.Printf("load config: %v", err)
 		return 1
 	}
+	warnOneBotToken(cfg.OneBot.AccessToken)
 
 	signalCtx, stop := dependencies.signalContext()
 	if signalCtx == nil || stop == nil {
@@ -481,6 +482,13 @@ func initializeKnowledge(ctx context.Context, configuration config.WPSConfig, he
 		healthService.SetWPS(health.ComponentStatus{Code: "not_configured", CheckedAt: checkedAt})
 	}
 	return index, syncer
+}
+
+func warnOneBotToken(token string) {
+	token = strings.TrimSpace(token)
+	if token == "" || strings.HasPrefix(strings.ToLower(token), "change-me") {
+		log.Printf("warning: OneBot access token is empty or a placeholder; set JXH_ONEBOT_TOKEN to match NapCat")
+	}
 }
 
 func pluginGatewayConfigured(configuration config.PluginGatewayConfig) bool {

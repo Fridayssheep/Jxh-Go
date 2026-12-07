@@ -268,6 +268,7 @@ func NewBackend(options Options) (*Backend, error) {
 	customCommandService, err = customcommand.NewService(customcommand.Options{
 		Store: options.Store, Gateway: napcat.NewCustomCommandGateway(options.Gateway), Now: options.Now,
 		BuiltinNames:       options.Plugins.Catalog().ReservedCommands(),
+		ReservedNames:      options.Plugins.Catalog().ReservedCommands,
 		ArgumentSummaryKey: secrets.CommandArgument, Events: hub, WorkerContext: options.Context,
 	})
 	if err != nil {

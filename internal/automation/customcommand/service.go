@@ -173,7 +173,7 @@ func (s *Service) LoadRegistry(ctx context.Context) error {
 	filtered := commands[:0]
 	for _, command := range commands {
 		if s.isReserved(command.Name) {
-			log.Printf("skip conflicting custom command name=%s", command.Name)
+			log.Printf("skip conflicting custom command id=%s name=%s", command.ID, command.Name)
 			continue
 		}
 		filtered = append(filtered, command)

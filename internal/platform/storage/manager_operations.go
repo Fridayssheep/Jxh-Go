@@ -752,8 +752,17 @@ func (s *Store) UpdatePolicy(ctx context.Context, mutation joinrequests.PolicyMu
 			updates["updated_by_role"] = actor.Role
 			updates["updated_at"] = occurredAt
 		}
-		updated := tx.Model(&joinPolicyManagerRow{}).
-			Where("group_id = ? AND revision = ?", mutation.GroupID, mutation.ExpectedRevision).Updates(updates)
+		query := tx.Model(&joinPolicyManagerRow{}).
+			Where("group_id = ? AND revision = ?", mutation.GroupID, mutation.ExpectedRevision)
+		var updated *gorm.DB
+		if nextEnabled == before.Enabled && nextAutoReject == before.AutoReject {
+			// GORM treats UpdatedAt as an auto-update field and would bump it even
+			// for a retry-only change. UpdateColumns bypasses that hook so the
+			// approval cutoff (updated_at) and its actor stay consistent.
+			updated = query.UpdateColumns(updates)
+		} else {
+			updated = query.Updates(updates)
+		}
 		if updated.Error != nil {
 			return updated.Error
 		}

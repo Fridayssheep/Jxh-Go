@@ -894,22 +894,9 @@ func (s *Store) RecordAutomaticReviewFailure(ctx context.Context, mutation joinr
 		if err != nil {
 			return err
 		}
-		retries := uint64(row.AutoReviewRetries)
-		var retryAfter *time.Time
-		paused := false
-		switch {
-		case !mutation.RetryEnabled:
-			// Keep the pre-retry-switch behavior: a transient dependency failure
-			// is recorded, but the request is retried by the next five-second
-			// round instead of being paused forever.
-			retries = 0
-		case retries < mutation.MaxRetries:
-			retries++
-			next := mutation.Context.OccurredAt.UTC().Add(joinrequests.AutomaticRetryBackoff(retries))
-			retryAfter = &next
-		default:
-			paused = true
-		}
+		retries, retryAfter, paused := automaticReviewFailureState(
+			uint64(row.AutoReviewRetries), mutation.RetryEnabled, mutation.MaxRetries, mutation.Context.OccurredAt.UTC(),
+		)
 		update := tx.Model(&GroupJoinRequest{}).
 			Where("id = ? AND revision = ? AND decision_status = ?", row.InternalID, mutation.ExpectedVersion, joinrequests.DecisionPending).
 			Updates(map[string]any{
@@ -952,6 +939,21 @@ func replayJoinRequestRetry(tx *gorm.DB, operation joinRequestRetryOperationRow,
 		return joinrequests.Request{}, false, err
 	}
 	return request, true, nil
+}
+
+func automaticReviewFailureState(retries uint64, retryEnabled bool, maxRetries uint64, at time.Time) (uint64, *time.Time, bool) {
+	if !retryEnabled {
+		// Keep the pre-retry-switch behavior: a transient dependency failure is
+		// recorded, but the request is retried by the next five-second round
+		// instead of being paused forever.
+		return 0, nil, false
+	}
+	if retries < maxRetries {
+		retries++
+		next := at.Add(joinrequests.AutomaticRetryBackoff(retries))
+		return retries, &next, false
+	}
+	return retries, nil, true
 }
 
 func (s *Store) RetryRequest(ctx context.Context, mutation joinrequests.RetryMutation) (joinrequests.Request, error) {

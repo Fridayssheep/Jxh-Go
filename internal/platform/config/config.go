@@ -115,10 +115,11 @@ type PluginsConfig struct {
 }
 
 type PluginGatewayConfig struct {
-	Addr          string `yaml:"addr"`
-	Token         string `yaml:"token"`
-	MaxConcurrent int    `yaml:"max_concurrent"`
-	TimeoutSec    int    `yaml:"timeout_sec"`
+	Addr          string            `yaml:"addr"`
+	Token         string            `yaml:"token"`
+	Tokens        map[string]string `yaml:"tokens"`
+	MaxConcurrent int               `yaml:"max_concurrent"`
+	TimeoutSec    int               `yaml:"timeout_sec"`
 }
 
 func Load(path string) (Config, error) {
@@ -321,6 +322,20 @@ func applyEnv(cfg *Config) error {
 	override("JXH_PLUGIN_DIR", func(v string) { cfg.Plugins.Dir = v })
 	override("JXH_PLUGIN_GATEWAY_ADDR", func(v string) { cfg.Plugins.Gateway.Addr = v })
 	override("JXH_PLUGIN_GATEWAY_TOKEN", func(v string) { cfg.Plugins.Gateway.Token = v })
+	for _, item := range os.Environ() {
+		key, value, ok := strings.Cut(item, "=")
+		if !ok || !strings.HasPrefix(key, "JXH_PLUGIN_TOKEN_") || value == "" {
+			continue
+		}
+		id := strings.ToLower(strings.ReplaceAll(strings.TrimPrefix(key, "JXH_PLUGIN_TOKEN_"), "_", "-"))
+		if id == "" {
+			continue
+		}
+		if cfg.Plugins.Gateway.Tokens == nil {
+			cfg.Plugins.Gateway.Tokens = map[string]string{}
+		}
+		cfg.Plugins.Gateway.Tokens[id] = value
+	}
 	if err := overrideInt("JXH_PLUGIN_GATEWAY_MAX_CONCURRENT", func(v int) { cfg.Plugins.Gateway.MaxConcurrent = v }); err != nil {
 		return err
 	}

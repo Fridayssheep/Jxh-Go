@@ -266,7 +266,8 @@ bot 只处理明确 @bot 的 `/admin` 命令，并会在每次执行 `/admin` �
 | `JXH_AI_API_KEY` | ChatModel API Key |
 | `JXH_AI_MODEL` | ChatModel 模型名；openai 填模型名，ark 填方舟推理接入点 ID |
 | `QQ_QUOTE_REF` | 构建引用图服务使用的 `zjutjh/qq-quote-generator` 分支或 tag，默认 `main` |
-| `JXH_PLUGIN_GATEWAY_TOKEN` | 外部插件调用插件网关的共享 token |
+| `JXH_PLUGIN_TOKEN_<ID>` | 每个插件独立的网关 token，ID 中的 `-` 换成 `_` |
+| `JXH_PLUGIN_GATEWAY_TOKEN` | 已弃用的外部插件共享 token |
 | `JXH_PLUGIN_DIR` | 插件 manifest 扫描目录，默认 `./plugins` |
 | `JXH_PLUGIN_GATEWAY_ADDR` | 插件网关监听地址，默认 `0.0.0.0:8091` |
 | `JXH_PLUGIN_GATEWAY_MAX_CONCURRENT` | 插件消息并发上限 |

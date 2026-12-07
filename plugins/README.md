@@ -41,7 +41,7 @@ Gateway 默认监听 `0.0.0.0:8091`，只应暴露在容器内部网络，不要
 
 ```http
 POST /v1/messages
-Authorization: Bearer <JXH_PLUGIN_GATEWAY_TOKEN>
+Authorization: Bearer <JXH_PLUGIN_TOKEN_CODEX_RESET>
 X-Plugin-ID: codex-reset
 
 {"group_id": 123456, "text": "..."}
@@ -85,8 +85,11 @@ X-Plugin-ID: codex-reset
 
 - 不直连 NapCat。
 - 不处理 QQ 管理动作（禁言、公告、审批）。
+- 每个插件使用独立 token：`JXH_PLUGIN_TOKEN_<ID>`（ID 中的 `-` 换成 `_`）。
+- 网关根据 token 确定插件身份；`X-Plugin-ID` 只做一致性校验。回调插件时也会带该插件的 token。
+- 旧的共享 `JXH_PLUGIN_GATEWAY_TOKEN` 仍兼容，但已弃用。
 - 不把 token 写进日志或 manifest。
-- 插件容器和 bot 放在同一个内部网络；token 泄露时轮换 `JXH_PLUGIN_GATEWAY_TOKEN` 并重启 bot 与插件。
+- 插件容器和 bot 放在同一个内部网络；token 泄露时只轮换对应插件变量并重启 bot 与该插件。
 
 ## 排障
 

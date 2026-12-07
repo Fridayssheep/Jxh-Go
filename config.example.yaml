@@ -130,8 +130,12 @@ plugins:
   gateway:
     # 插件网关只应暴露在内部网络；Compose 中由 bot 容器内部访问。
     addr: "0.0.0.0:8091"
-    # 建议通过 JXH_PLUGIN_GATEWAY_TOKEN 注入，不要写进仓库。
+    # 已弃用的共享 token；生产环境请使用下方 tokens 或环境变量。
     token: ""
+    # 每个插件独立的 token。环境变量 JXH_PLUGIN_TOKEN_<ID> 会覆盖这里，
+    # 例如 codex-reset 对应 JXH_PLUGIN_TOKEN_CODEX_RESET。
+    tokens:
+      codex-reset: ""
     max_concurrent: 4
     timeout_sec: 10
   # 命令回调超时；manifest 的 timeout_ms 可覆盖。

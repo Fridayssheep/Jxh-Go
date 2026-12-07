@@ -15,7 +15,7 @@ plugins/codex-reset/
 | 变量 | 说明 |
 | --- | --- |
 | `JXH_GATEWAY_URL` | bot 插件网关地址，例如 `http://bot:8091` |
-| `JXH_PLUGIN_TOKEN` | 与 bot 的 `JXH_PLUGIN_GATEWAY_TOKEN` 一致 |
+| `JXH_PLUGIN_TOKEN` | 该插件自己的 token，对应 bot 的 `JXH_PLUGIN_TOKEN_CODEX_RESET` |
 | `JXH_PLUGIN_ID` | 默认 `codex-reset`，必须和 manifest 的 `id` 一致 |
 | `JXH_STATE_FILE` | 状态文件路径，建议挂载到持久卷，例如 `/state/state.json` |
 | `JXH_CODEX_STATUS_URL` | 可选，返回 `{"reset_at":"..."}` 的状态接口 |
@@ -34,7 +34,7 @@ services:
       - ./data/codex-reset:/state
     environment:
       JXH_GATEWAY_URL: http://bot:8091
-      JXH_PLUGIN_TOKEN: ${JXH_PLUGIN_GATEWAY_TOKEN}
+      JXH_PLUGIN_TOKEN: ${JXH_PLUGIN_TOKEN_CODEX_RESET}
       JXH_RESET_TIMES: "10:00,18:00"
     depends_on:
       - bot

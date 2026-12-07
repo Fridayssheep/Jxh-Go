@@ -67,6 +67,7 @@ type RuntimeOptions struct {
 	ObserveWorkers int
 	Logger         *log.Logger
 	HTTPClient     *http.Client
+	PluginToken    func(pluginID string) string
 }
 
 const (
@@ -87,6 +88,7 @@ type Runtime struct {
 	commandGlobal    chan struct{}
 	commandMu        sync.Mutex
 	commandPerPlugin map[string]chan struct{}
+	pluginToken      func(string) string
 }
 
 func NewRuntime(options RuntimeOptions) (*Runtime, error) {
@@ -106,7 +108,12 @@ func NewRuntime(options RuntimeOptions) (*Runtime, error) {
 		options.Logger = log.Default()
 	}
 	if options.HTTPClient == nil {
-		options.HTTPClient = &http.Client{Timeout: 5 * time.Second}
+		options.HTTPClient = &http.Client{
+			Timeout: 5 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 	}
 	if options.Status == nil {
 		options.Status = options.Settings.StatusRegistry()
@@ -117,6 +124,7 @@ func NewRuntime(options RuntimeOptions) (*Runtime, error) {
 		observe: make(chan observeTask, options.ObserveQueue), workers: options.ObserveWorkers,
 		commandGlobal:    make(chan struct{}, defaultCommandGlobalConcurrency),
 		commandPerPlugin: map[string]chan struct{}{},
+		pluginToken:      options.PluginToken,
 	}, nil
 }
 
@@ -220,6 +228,11 @@ func (r *Runtime) DispatchCommand(ctx context.Context, manifestID, commandName s
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("X-Plugin-ID", manifest.ID)
 		request.Header.Set("X-Plugin-Command", command.Name)
+		if r.pluginToken != nil {
+			if token := strings.TrimSpace(r.pluginToken(manifest.ID)); token != "" {
+				request.Header.Set("Authorization", "Bearer "+token)
+			}
+		}
 		response, err := r.client.Do(request)
 		if err != nil {
 			return CommandResult{}, fmt.Errorf("plugin command request: %w", err)
@@ -273,6 +286,11 @@ func (r *Runtime) sendObserve(ctx context.Context, task observeTask) {
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Plugin-ID", task.pluginID)
+	if r.pluginToken != nil {
+		if token := strings.TrimSpace(r.pluginToken(task.pluginID)); token != "" {
+			request.Header.Set("Authorization", "Bearer "+token)
+		}
+	}
 	response, err := r.client.Do(request)
 	if err != nil {
 		r.logger.Printf("plugin observe failed plugin=%s group=%d", task.pluginID, task.event.GroupID)

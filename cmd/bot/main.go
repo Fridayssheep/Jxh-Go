@@ -358,9 +358,9 @@ func buildApplication(
 		components = append(components, adminComponent)
 	}
 	var pluginGateway *plugin.Gateway
-	if strings.TrimSpace(cfg.Plugins.Gateway.Token) != "" && strings.TrimSpace(cfg.Plugins.Gateway.Addr) != "" {
+	if strings.TrimSpace(cfg.Plugins.Gateway.Addr) != "" && pluginGatewayConfigured(cfg.Plugins.Gateway) {
 		pluginGateway, err = plugin.NewGateway(plugin.GatewayOptions{
-			Addr: cfg.Plugins.Gateway.Addr, Token: cfg.Plugins.Gateway.Token,
+			Addr: cfg.Plugins.Gateway.Addr, Token: cfg.Plugins.Gateway.Token, Tokens: cfg.Plugins.Gateway.Tokens,
 			MaxConcurrent: cfg.Plugins.Gateway.MaxConcurrent,
 			Timeout:       time.Duration(cfg.Plugins.Gateway.TimeoutSec) * time.Second,
 			Catalog:       pluginCatalog, Settings: pluginService, Status: pluginService.StatusRegistry(),
@@ -474,6 +474,18 @@ func initializeKnowledge(ctx context.Context, configuration config.WPSConfig, he
 		healthService.SetWPS(health.ComponentStatus{Code: "not_configured", CheckedAt: checkedAt})
 	}
 	return index, syncer
+}
+
+func pluginGatewayConfigured(configuration config.PluginGatewayConfig) bool {
+	if strings.TrimSpace(configuration.Token) != "" {
+		return true
+	}
+	for _, token := range configuration.Tokens {
+		if strings.TrimSpace(token) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func adminHTTPConfigured(configuration config.AdminConfig) bool {

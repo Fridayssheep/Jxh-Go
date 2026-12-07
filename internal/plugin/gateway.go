@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	maxPluginMessageBytes = 8 * 1024
+	maxPluginMessageBytes = 24 * 1024
 	maxPluginTextRunes    = 5000
 )
 
@@ -27,6 +27,7 @@ type Sender interface {
 type GatewayOptions struct {
 	Addr          string
 	Token         string
+	Tokens        map[string]string
 	MaxConcurrent int
 	Timeout       time.Duration
 	Catalog       *Catalog
@@ -37,25 +38,26 @@ type GatewayOptions struct {
 }
 
 type Gateway struct {
-	addr     string
-	token    string
-	timeout  time.Duration
-	catalog  *Catalog
-	settings *Service
-	status   *StatusRegistry
-	sender   Sender
-	logger   *log.Logger
-	slots    chan struct{}
-	limiter  *rateLimiter
-	server   *http.Server
+	addr        string
+	legacyToken string
+	tokens      map[string]string
+	timeout     time.Duration
+	catalog     *Catalog
+	settings    *Service
+	status      *StatusRegistry
+	sender      Sender
+	logger      *log.Logger
+	slots       chan struct{}
+	limiter     *rateLimiter
+	server      *http.Server
 }
 
 func NewGateway(options GatewayOptions) (*Gateway, error) {
 	if options.Catalog == nil || options.Settings == nil || options.Sender == nil {
 		return nil, fmt.Errorf("plugin gateway dependencies are required")
 	}
-	if strings.TrimSpace(options.Addr) == "" || strings.TrimSpace(options.Token) == "" {
-		return nil, fmt.Errorf("plugin gateway address and token are required")
+	if strings.TrimSpace(options.Addr) == "" {
+		return nil, fmt.Errorf("plugin gateway address is required")
 	}
 	if options.MaxConcurrent <= 0 {
 		options.MaxConcurrent = 4
@@ -69,8 +71,34 @@ func NewGateway(options GatewayOptions) (*Gateway, error) {
 	if options.Status == nil {
 		options.Status = options.Settings.StatusRegistry()
 	}
+	legacyToken := strings.TrimSpace(options.Token)
+	if legacyToken != "" {
+		if err := validatePluginToken(legacyToken); err != nil {
+			return nil, fmt.Errorf("legacy plugin gateway token: %w", err)
+		}
+	}
+	tokens := make(map[string]string, len(options.Tokens))
+	for id, token := range options.Tokens {
+		token = strings.TrimSpace(token)
+		if token == "" {
+			continue
+		}
+		if !pluginIDPattern.MatchString(id) {
+			return nil, fmt.Errorf("plugin gateway token has invalid plugin id")
+		}
+		if err := validatePluginToken(token); err != nil {
+			return nil, fmt.Errorf("plugin %s gateway token: %w", id, err)
+		}
+		tokens[id] = token
+	}
+	if legacyToken == "" && len(tokens) == 0 {
+		return nil, fmt.Errorf("at least one plugin gateway token is required")
+	}
+	if legacyToken != "" {
+		log.Printf("plugin gateway legacy shared token is deprecated; configure per-plugin tokens")
+	}
 	gateway := &Gateway{
-		addr: options.Addr, token: options.Token, timeout: options.Timeout,
+		addr: options.Addr, legacyToken: legacyToken, tokens: tokens, timeout: options.Timeout,
 		catalog: options.Catalog, settings: options.Settings, status: options.Status,
 		sender: options.Sender, logger: options.Logger,
 		slots: make(chan struct{}, options.MaxConcurrent), limiter: newRateLimiter(250 * time.Millisecond),
@@ -191,16 +219,45 @@ func (g *Gateway) messages(w http.ResponseWriter, r *http.Request) {
 
 func (g *Gateway) authenticate(w http.ResponseWriter, r *http.Request) (string, bool) {
 	token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-	if token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(g.token)) != 1 {
+	if token == "" {
 		writePluginError(w, http.StatusUnauthorized, "unauthorized")
 		return "", false
 	}
-	pluginID := strings.TrimSpace(r.Header.Get("X-Plugin-ID"))
-	if !pluginIDPattern.MatchString(pluginID) {
-		writePluginError(w, http.StatusBadRequest, "invalid_plugin_id")
+	headerID := strings.TrimSpace(r.Header.Get("X-Plugin-ID"))
+	derivedID := ""
+	for id, expected := range g.tokens {
+		if subtle.ConstantTimeCompare([]byte(token), []byte(expected)) == 1 {
+			derivedID = id
+			break
+		}
+	}
+	if derivedID == "" && g.legacyToken != "" &&
+		subtle.ConstantTimeCompare([]byte(token), []byte(g.legacyToken)) == 1 {
+		if !pluginIDPattern.MatchString(headerID) {
+			writePluginError(w, http.StatusBadRequest, "invalid_plugin_id")
+			return "", false
+		}
+		return headerID, true
+	}
+	if derivedID == "" {
+		writePluginError(w, http.StatusUnauthorized, "unauthorized")
 		return "", false
 	}
-	return pluginID, true
+	if headerID != "" && headerID != derivedID {
+		writePluginError(w, http.StatusUnauthorized, "plugin_id_mismatch")
+		return "", false
+	}
+	return derivedID, true
+}
+
+func validatePluginToken(token string) error {
+	if token == "" {
+		return fmt.Errorf("token is required")
+	}
+	if strings.HasPrefix(strings.ToLower(token), "change-me") {
+		return fmt.Errorf("placeholder token is not allowed")
+	}
+	return nil
 }
 
 func decodePluginJSON(w http.ResponseWriter, r *http.Request, target any) error {

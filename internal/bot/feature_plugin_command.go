@@ -29,10 +29,10 @@ func (p *Pipeline) handlePluginCommand(ctx context.Context, msg GroupMessage) (b
 	if !ok {
 		return false, nil
 	}
-	if !p.pluginRuntime.Enabled(manifest.ID, msg.GroupID) {
-		return true, sender.SendGroupText(ctx, msg.GroupID, disabledFeatureReply)
-	}
 	if command.RequireMention && !mentionsSelf(msg) {
+		return false, nil
+	}
+	if !p.pluginRuntime.Enabled(manifest.ID, msg.GroupID) {
 		return false, nil
 	}
 	if !p.pluginRuntime.TryAcquireCommand(manifest.ID) {

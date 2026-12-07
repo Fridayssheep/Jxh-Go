@@ -3,6 +3,7 @@ package customcommand
 import (
 	"context"
 	"fmt"
+	"log"
 	"sync"
 	"time"
 
@@ -18,6 +19,7 @@ type Options struct {
 	Registry              *Registry
 	Now                   func() time.Time
 	BuiltinNames          []string
+	ReservedNames         func() []string
 	ExecutionTimeout      time.Duration
 	ArgumentSummaryKey    []byte
 	Events                EventPublisher
@@ -29,6 +31,7 @@ type Service struct {
 	store            Store
 	gateway          Gateway
 	registry         *Registry
+	reservedNames    func() []string
 	now              func() time.Time
 	executionTimeout time.Duration
 	summaryKey       []byte
@@ -69,7 +72,7 @@ func NewService(options Options) (*Service, error) {
 	}
 	workerContext, cancel := context.WithCancel(workerContext)
 	return &Service{
-		store: options.Store, gateway: options.Gateway, registry: registry, now: options.Now,
+		store: options.Store, gateway: options.Gateway, registry: registry, reservedNames: options.ReservedNames, now: options.Now,
 		executionTimeout: timeout, summaryKey: append([]byte(nil), options.ArgumentSummaryKey...), events: options.Events,
 		workerCtx: workerContext, cancel: cancel, retryDelay: options.PersistenceRetryDelay,
 	}, nil
@@ -167,17 +170,37 @@ func (s *Service) LoadRegistry(ctx context.Context) error {
 		seenCursors[page.NextCursor] = struct{}{}
 		cursor = page.NextCursor
 	}
-	if err := s.registry.Replace(commands); err != nil {
+	filtered := commands[:0]
+	for _, command := range commands {
+		if s.isReserved(command.Name) {
+			log.Printf("skip conflicting custom command name=%s", command.Name)
+			continue
+		}
+		filtered = append(filtered, command)
+	}
+	if err := s.registry.Replace(filtered); err != nil {
 		return fmt.Errorf("load custom command registry: %w", err)
 	}
 	return nil
+}
+
+func (s *Service) isReserved(name string) bool {
+	if s == nil || s.reservedNames == nil {
+		return false
+	}
+	for _, reserved := range s.reservedNames() {
+		if reserved == name {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) Create(ctx context.Context, principal auth.Principal, definition Definition, request auth.MutationContext) (Command, error) {
 	if !principal.Has(auth.PermissionCommandsWrite) {
 		return Command{}, ErrForbidden
 	}
-	if s.registry.Conflicts(definition.Name, "") {
+	if s.registry.Conflicts(definition.Name, "") || s.isReserved(definition.Name) {
 		return Command{}, ErrConflict
 	}
 	if len(ValidateDefinition(definition)) != 0 || !validRequestContext(request) {
@@ -269,7 +292,7 @@ func (s *Service) Update(ctx context.Context, principal auth.Principal, id strin
 		return Command{}, ErrForbidden
 	}
 	if candidate.Name != current.Name {
-		if s.registry.Conflicts(candidate.Name, id) {
+		if s.registry.Conflicts(candidate.Name, id) || s.isReserved(candidate.Name) {
 			return Command{}, ErrConflict
 		}
 		exists, err := s.store.CommandNameExists(ctx, candidate.Name, id)

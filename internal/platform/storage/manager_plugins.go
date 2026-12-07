@@ -186,7 +186,7 @@ func (s *Store) ListPluginGroups(ctx context.Context, query plugin.GroupListQuer
 	dbQuery := s.db.WithContext(ctx).Where("archived_at IS NULL")
 	if term := strings.TrimSpace(query.Query); term != "" {
 		pattern := "%" + escapeManagerCoreLike(term) + "%"
-		dbQuery = dbQuery.Where(`name LIKE ? ESCAPE '\' OR CAST(group_id AS CHAR) LIKE ? ESCAPE '\'`, pattern, pattern)
+		dbQuery = dbQuery.Where(`name LIKE ? ESCAPE '\\' OR CAST(group_id AS CHAR) LIKE ? ESCAPE '\\'`, pattern, pattern)
 	}
 	var models []managerManagedGroup
 	if err := dbQuery.Order("group_id ASC").Limit(limit).Find(&models).Error; err != nil {

@@ -35,13 +35,27 @@ func (p *Pipeline) handlePluginCommand(ctx context.Context, msg GroupMessage) (b
 	if !p.pluginRuntime.Enabled(manifest.ID, msg.GroupID) {
 		return false, nil
 	}
+	actorRole, authorized, replied, err := p.pluginCommandActor(ctx, sender, msg, command.Permission)
+	if err != nil {
+		log.Printf("plugin command permission check failed plugin=%s group=%d: %v", manifest.ID, msg.GroupID, err)
+		if !replied {
+			return true, sender.SendGroupText(ctx, msg.GroupID, "暂时无法确认权限，请稍后重试")
+		}
+		return true, nil
+	}
+	if replied {
+		return true, nil
+	}
+	if !authorized {
+		return true, sender.SendGroupText(ctx, msg.GroupID, "~你好像没有权限执行该项操作耶~")
+	}
 	if !p.pluginRuntime.TryAcquireCommand(manifest.ID) {
 		return true, sender.SendGroupText(ctx, msg.GroupID, "插件繁忙，请稍后再试")
 	}
 	event := plugin.MessageEvent{
 		EventID: fmt.Sprintf("qqmsg:%d:%d", msg.GroupID, msg.MessageID), Type: "group_message",
 		OccurredAt: time.Now(), GroupID: msg.GroupID, UserID: msg.UserID, MessageID: msg.MessageID,
-		Text: msg.Text, AtUsers: append([]int64(nil), msg.AtUsers...),
+		Text: msg.Text, AtUsers: append([]int64(nil), msg.AtUsers...), ActorRole: actorRole,
 		Command: command.Name, Args: strings.TrimSpace(strings.TrimPrefix(text, token)),
 	}
 	if msg.Reply != (ReplyRef{}) {
@@ -50,21 +64,6 @@ func (p *Pipeline) handlePluginCommand(ctx context.Context, msg GroupMessage) (b
 	go func() {
 		defer p.pluginRuntime.ReleaseCommand(manifest.ID)
 		defer safego.Recover("plugin command")
-		actorRole, authorized, replied, err := p.pluginCommandActor(ctx, sender, msg, command.Permission)
-		if err != nil {
-			log.Printf("plugin command permission check failed plugin=%s group=%d: %v", manifest.ID, msg.GroupID, err)
-			return
-		}
-		if replied {
-			return
-		}
-		if !authorized {
-			if sendErr := sender.SendGroupText(ctx, msg.GroupID, "~你好像没有权限执行该项操作耶~"); sendErr != nil {
-				log.Printf("send plugin command denial failed: %v", sendErr)
-			}
-			return
-		}
-		event.ActorRole = actorRole
 		result, err := p.pluginRuntime.DispatchCommand(ctx, manifest.ID, token, event)
 		if err != nil {
 			log.Printf("plugin command failed plugin=%s command=%s group=%d: %v", manifest.ID, command.Name, msg.GroupID, err)

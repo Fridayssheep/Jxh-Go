@@ -16,3 +16,8 @@ data/flash/
 # Python plugin example cache
 __pycache__/
 *.pyc
+
+# Patch leftovers
+*.bak
+*.orig
+*.rej

@@ -69,6 +69,11 @@ type RuntimeOptions struct {
 	HTTPClient     *http.Client
 }
 
+const (
+	defaultCommandGlobalConcurrency = 8
+	defaultCommandPluginConcurrency = 2
+)
+
 type Runtime struct {
 	catalog  *Catalog
 	settings *Service
@@ -78,6 +83,10 @@ type Runtime struct {
 	logger   *log.Logger
 	observe  chan observeTask
 	workers  int
+
+	commandGlobal    chan struct{}
+	commandMu        sync.Mutex
+	commandPerPlugin map[string]chan struct{}
 }
 
 func NewRuntime(options RuntimeOptions) (*Runtime, error) {
@@ -106,6 +115,8 @@ func NewRuntime(options RuntimeOptions) (*Runtime, error) {
 		catalog: options.Catalog, settings: options.Settings, status: options.Status,
 		client: options.HTTPClient, timeout: options.CommandTimeout, logger: options.Logger,
 		observe: make(chan observeTask, options.ObserveQueue), workers: options.ObserveWorkers,
+		commandGlobal:    make(chan struct{}, defaultCommandGlobalConcurrency),
+		commandPerPlugin: map[string]chan struct{}{},
 	}, nil
 }
 
@@ -127,6 +138,46 @@ func (r *Runtime) Run(ctx context.Context) {
 	}
 	<-ctx.Done()
 	wait.Wait()
+}
+
+// TryAcquireCommand limits plugin HTTP callbacks so a slow plugin cannot occupy
+// every event worker. The caller must ReleaseCommand after the callback returns.
+func (r *Runtime) TryAcquireCommand(pluginID string) bool {
+	select {
+	case r.commandGlobal <- struct{}{}:
+	default:
+		return false
+	}
+	r.commandMu.Lock()
+	slot := r.commandPerPlugin[pluginID]
+	if slot == nil {
+		slot = make(chan struct{}, defaultCommandPluginConcurrency)
+		r.commandPerPlugin[pluginID] = slot
+	}
+	r.commandMu.Unlock()
+	select {
+	case slot <- struct{}{}:
+		return true
+	default:
+		<-r.commandGlobal
+		return false
+	}
+}
+
+func (r *Runtime) ReleaseCommand(pluginID string) {
+	r.commandMu.Lock()
+	slot := r.commandPerPlugin[pluginID]
+	r.commandMu.Unlock()
+	if slot != nil {
+		select {
+		case <-slot:
+		default:
+		}
+	}
+	select {
+	case <-r.commandGlobal:
+	default:
+	}
 }
 
 func (r *Runtime) Command(name string) (Manifest, Command, bool) {

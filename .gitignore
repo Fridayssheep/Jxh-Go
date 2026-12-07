@@ -12,3 +12,7 @@ data/flash/
 .vscode/
 /bot.exe
 /admin-bootstrap.exe
+
+# Python plugin example cache
+__pycache__/
+*.pyc

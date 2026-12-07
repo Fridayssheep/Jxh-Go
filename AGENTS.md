@@ -14,6 +14,14 @@
 - bot 只主动连接 NapCat 正向 WebSocket，不提供反向 WebSocket 服务。容器默认在 `:8080/healthz` 暴露端点供 Docker healthcheck 使用，可通过 `HEALTH_PORT` 调整；容器通过 entrypoint 支持 `PUID/PGID` 环境变量以匹配 NAS（群晖/威联通）宿主用户权限，避免 `./data/` 挂载点写入失败。
 - 仓库当前不保留 `docs/` 内容，也不提交 `*_test.go`。不要自行恢复历史设计文档或测试文件，除非任务明确要求。
 
+## 外部插件边界
+
+- `plugins/` 是外部插件的 manifest 与示例目录；外部插件是独立进程/容器，不进入 `internal`。
+- 外部插件只能通过 Plugin Gateway 主动发消息，或通过 manifest 命令回调响应消息；不能直连 NapCat，也不能执行禁言、公告、审批等 QQ 管理动作。
+- 需要读取 QQ 事件、执行 QQ 操作的功能继续留在核心；不要为了插件化把 `bot.Pipeline` 的事件流直接开放给外部进程。
+- 插件群级开关存储在 `plugin_settings`，由 Gateway 强制执行；不要新增平行的插件 ID 或绕过开关的发送路径。
+- manifest 动态发现，新增插件不需要修改 `cmd/bot` 或前端构建；管理端只提供通用插件宿主。
+
 ## 关键业务约束
 
 - 除 `/admin` 外，所有群聊 `/` 命令都可以直接触发，不要求 @机器人；`/admin` 及其子命令必须明确 @机器人。关键词回复同样不要求 @。命令名必须完整匹配，不能用宽泛前缀把 `/air` 当成 `/ai`。

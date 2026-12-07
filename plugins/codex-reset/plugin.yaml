@@ -1,0 +1,30 @@
+id: codex-reset
+name: Codex 重置提醒
+description: Codex / Antigravity 额度重置时在已启用的群发提醒
+version: 0.1.0
+icon: bell
+order: 50
+default_enabled: false
+
+pages:
+  - key: overview
+    label: 概览
+    icon: layout-dashboard
+    kind: overview
+  - key: groups
+    label: 群启用
+    icon: users
+    kind: groups
+  - key: commands
+    label: 命令
+    icon: terminal
+    kind: commands
+
+commands:
+  - name: /codex
+    aliases: []
+    description: 查询当前 Codex 额度状态
+    permission: everyone
+    require_mention: false
+    url: http://codex-reset:9000/command
+    timeout_ms: 1500

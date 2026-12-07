@@ -55,6 +55,7 @@ services:
     restart: unless-stopped
     expose:
       - "8090"
+      - "8091"
     depends_on:
       mysql:
         condition: service_healthy
@@ -80,12 +81,15 @@ services:
       JXH_AI_BASE_URL: ${JXH_AI_BASE_URL:-}
       JXH_AI_API_KEY: ${JXH_AI_API_KEY:-}
       JXH_AI_MODEL: ${JXH_AI_MODEL:-}
+      JXH_PLUGIN_DIR: /app/plugins
+      JXH_PLUGIN_GATEWAY_TOKEN: ${JXH_PLUGIN_GATEWAY_TOKEN:-}
       JXH_HEALTH_ADDR: ":${HEALTH_PORT:-8080}"
     volumes:
       - ./data/config:/app/config
       - ./data/cache:/app/data/cache
       - ./data/exports:/app/data/exports
       - ./data/flash:/app/data/flash
+      - ./plugins:/app/plugins:ro
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:${HEALTH_PORT:-8080}/healthz || exit 1"]
       interval: 30s

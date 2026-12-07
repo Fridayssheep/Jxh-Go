@@ -223,6 +223,20 @@ bot 只处理明确 @bot 的 `/admin` 命令，并会在每次执行 `/admin` �
 
 群申请和词条统计面向后台维护人员，导出文件只保存在 bot 本地，不上传到 QQ 群文件。群申请事件会实时入库；每次连接 NapCat 后立即读取最近 100 条群系统消息，之后每 10 秒自动同步一次。系统消息中尚未处理的申请状态为 `pending`，已处理但无法判断批准或拒绝的状态为 `processed`，记录不会因处理完成而删除。启用 AI 时，加入申请会异步提取学号、姓名和专业；存在“答案：”时只把答案部分发送给模型，单个字段不可信时只丢弃该字段。原始验证信息先入库，解析失败不会丢失申请；执行 `006_reparse_group_request_applicants.sql` 后，历史 `add` 申请中尚未完成 AI 解析的记录会重新排队。部署时应确认模型服务的数据处理政策。启用录取名单后，自动审核先按完整学号精确命中，再要求申请姓名与名单姓名逐字一致，最后由 AI 判断申请专业与名单专业；三项均通过后才允许自动批准。新导入的 CSV/XLSX 必须包含有效的学号、姓名和专业列，旧名单中缺少姓名或专业的记录只保留人工处理。自动审核快照仅记录姓名是否匹配，不保存名单姓名。导出一次查询所有群的数据，并在单次批次目录中按来源群号生成独立 Excel；词条统计跨群汇总为一个 Excel。
 
+## 外部插件
+
+非 QQ 核心能力可以通过外部插件扩展，不需要重新编译或重启 bot。插件是独立进程/容器，只通过内部 Plugin Gateway 发消息；manifest 放在 `plugins/<id>/plugin.yaml`，bot 会自动发现。
+
+完整字段、Gateway API 和排障见 [`plugins/README.md`](plugins/README.md)，示例见 [`plugins/codex-reset`](plugins/codex-reset)。
+
+插件边界：
+
+- 插件只做“外部触发 + 主动发消息”和“命令回调”；
+- 需要读 QQ 事件、禁言、公告、审批的能力继续留在核心；
+- 插件不能直连 NapCat OneBot WebSocket；
+- Gateway 的 8091 只放在内部网络，不发布到宿主机；
+- 群级开关由核心强制执行，插件无法向未启用的群发送消息。
+
 ## 配置和环境变量
 
 本地运行时主配置文件是 `config.yaml`；Compose 部署时是持久化目录中的 `./data/config/config.yaml`。示例配置在 `config.example.yaml`，字段说明写在注释里。
@@ -252,6 +266,13 @@ bot 只处理明确 @bot 的 `/admin` 命令，并会在每次执行 `/admin` �
 | `JXH_AI_API_KEY` | ChatModel API Key |
 | `JXH_AI_MODEL` | ChatModel 模型名；openai 填模型名，ark 填方舟推理接入点 ID |
 | `QQ_QUOTE_REF` | 构建引用图服务使用的 `zjutjh/qq-quote-generator` 分支或 tag，默认 `main` |
+| `JXH_PLUGIN_GATEWAY_TOKEN` | 外部插件调用插件网关的共享 token |
+| `JXH_PLUGIN_DIR` | 插件 manifest 扫描目录，默认 `./plugins` |
+| `JXH_PLUGIN_GATEWAY_ADDR` | 插件网关监听地址，默认 `0.0.0.0:8091` |
+| `JXH_PLUGIN_GATEWAY_MAX_CONCURRENT` | 插件消息并发上限 |
+| `JXH_PLUGIN_GATEWAY_TIMEOUT_SEC` | 插件发消息超时 |
+| `JXH_PLUGIN_COMMAND_TIMEOUT_MS` | 插件命令回调默认超时 |
+| `JXH_PLUGIN_OBSERVE_QUEUE` | 观察事件有界队列容量 |
 
 AI 行为：
 

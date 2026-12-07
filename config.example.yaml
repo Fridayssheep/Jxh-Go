@@ -123,3 +123,18 @@ quote:
 scheduler:
   # 定时任务使用的时区。建议和 app.timezone 保持一致。
   timezone: "Asia/Shanghai"
+
+plugins:
+  # 插件 manifest 扫描目录。Compose 默认挂载到 /app/plugins。
+  dir: "./plugins"
+  gateway:
+    # 插件网关只应暴露在内部网络；Compose 中由 bot 容器内部访问。
+    addr: "0.0.0.0:8091"
+    # 建议通过 JXH_PLUGIN_GATEWAY_TOKEN 注入，不要写进仓库。
+    token: ""
+    max_concurrent: 4
+    timeout_sec: 10
+  # 命令回调超时；manifest 的 timeout_ms 可覆盖。
+  command_timeout_ms: 1500
+  # 观察事件有界队列；满了会丢弃并记录日志。
+  observe_queue: 64

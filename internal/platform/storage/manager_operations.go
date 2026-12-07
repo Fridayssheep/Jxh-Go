@@ -120,10 +120,12 @@ type joinRequestManagerRow struct {
 	AutoReviewRetryAfter *time.Time `gorm:"column:auto_review_retry_after"`
 	AutoReviewPaused     bool       `gorm:"column:auto_review_paused"`
 
-	RetryPolicyEnabled    *bool      `gorm:"column:retry_policy_enabled"`
-	RetryPolicyAutoReject *bool      `gorm:"column:retry_policy_auto_reject"`
-	RetryPolicyUpdatedAt  *time.Time `gorm:"column:retry_policy_updated_at"`
-	RetryAutomaticFailed  bool       `gorm:"column:retry_automatic_failed"`
+	RetryPolicyEnabled      *bool      `gorm:"column:retry_policy_enabled"`
+	RetryPolicyAutoReject   *bool      `gorm:"column:retry_policy_auto_reject"`
+	RetryPolicyUpdatedAt    *time.Time `gorm:"column:retry_policy_updated_at"`
+	RetryPolicyCutoffPassed bool       `gorm:"column:retry_policy_cutoff_passed"`
+	RetryAutomaticFailed    bool       `gorm:"column:retry_automatic_failed"`
+	RetryRuleActivated      bool       `gorm:"column:retry_rule_activated"`
 }
 
 type joinDecisionManagerRow struct {
@@ -555,9 +557,14 @@ request.ai_parse_retries, request.ai_parse_retry_after, request.auto_review_retr
 request.auto_review_retry_after, request.auto_review_paused,
 retry_policy.enabled AS retry_policy_enabled, retry_policy.auto_reject AS retry_policy_auto_reject,
 retry_policy.updated_at AS retry_policy_updated_at,
+COALESCE(COALESCE(request.first_seen_at, request.requested_at) >= retry_policy.updated_at, FALSE) AS retry_policy_cutoff_passed,
 EXISTS (SELECT 1 FROM group_join_decisions AS retry_decision
         WHERE retry_decision.request_id = request.id
-          AND retry_decision.source = 'automatic' AND retry_decision.status = 'failed') AS retry_automatic_failed`).
+          AND retry_decision.source = 'automatic' AND retry_decision.status = 'failed') AS retry_automatic_failed,
+EXISTS (SELECT 1 FROM join_approval_rule_state AS retry_rule
+        WHERE retry_rule.rule_version = 4 AND retry_rule.status = 'ready'
+          AND retry_rule.activated_at IS NOT NULL
+          AND COALESCE(request.first_seen_at, request.requested_at) >= retry_rule.activated_at) AS retry_rule_activated`).
 		Joins("LEFT JOIN managed_groups AS managed ON managed.group_id = request.group_id").
 		Joins("LEFT JOIN group_join_policies AS retry_policy ON retry_policy.group_id = request.group_id")
 }
@@ -636,7 +643,9 @@ func joinRequestFromManagerRow(row joinRequestManagerRow) (joinrequests.Request,
 			ReviewPaused:          row.AutoReviewPaused,
 			LegacyStatusPending:   row.Status == grouprequest.StatusPending,
 			PolicyActive:          row.RetryPolicyEnabled != nil && (*row.RetryPolicyEnabled || (row.RetryPolicyAutoReject != nil && *row.RetryPolicyAutoReject)),
+			PolicyCutoffPassed:    row.RetryPolicyCutoffPassed,
 			AutomaticReviewFailed: row.RetryAutomaticFailed,
+			RuleActivated:         row.RetryRuleActivated,
 		},
 	}, nil
 }
@@ -1014,7 +1023,7 @@ func (s *Store) RetryRequest(ctx context.Context, mutation joinrequests.RetryMut
 			(*row.RetryPolicyEnabled || (row.RetryPolicyAutoReject != nil && *row.RetryPolicyAutoReject))
 		retryable := (row.AIParseStatus == string(joinrequests.AIParseFailed) || row.AutoReviewPaused ||
 			row.AutoReviewRetries > 0 || row.AutoReviewRetryAfter != nil) &&
-			policyActive && !row.RetryAutomaticFailed
+			policyActive && row.RetryPolicyCutoffPassed && !row.RetryAutomaticFailed && row.RetryRuleActivated
 		if !retryable {
 			return joinrequests.ErrNotRetryable
 		}

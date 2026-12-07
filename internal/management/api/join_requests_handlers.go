@@ -904,7 +904,8 @@ func mapJoinRequestSummary(value joinrequests.Request) joinRequestSummaryDTO {
 func joinRequestRetryable(value joinrequests.Request) bool {
 	return value.Retry.LegacyStatusPending && value.DecisionStatus == joinrequests.DecisionPending &&
 		value.ObservedStatus == joinrequests.ObservedPending && value.SubType == joinrequests.SubTypeAdd &&
-		value.Retry.PolicyActive && !value.Retry.AutomaticReviewFailed &&
+		value.Retry.PolicyActive && value.Retry.PolicyCutoffPassed &&
+		!value.Retry.AutomaticReviewFailed && value.Retry.RuleActivated &&
 		(value.AIParse.Status == joinrequests.AIParseFailed || value.Retry.ReviewPaused ||
 			value.Retry.ReviewRetries > 0 || value.Retry.ReviewRetryAfter != nil)
 }

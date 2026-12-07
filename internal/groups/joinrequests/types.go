@@ -108,7 +108,9 @@ type RetryState struct {
 	ReviewPaused          bool
 	LegacyStatusPending   bool
 	PolicyActive          bool
+	PolicyCutoffPassed    bool
 	AutomaticReviewFailed bool
+	RuleActivated         bool
 }
 
 type Request struct {

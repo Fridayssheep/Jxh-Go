@@ -13,7 +13,7 @@ func TestJoinRequestRetryableMatchesStoreEligibility(t *testing.T) {
 		DecisionStatus: joinrequests.DecisionPending, RequestedAt: time.Now().UTC(),
 		AIParse: joinrequests.AIParseResult{Status: joinrequests.AIParseFailed},
 		Retry: joinrequests.RetryState{
-			LegacyStatusPending: true, PolicyActive: true,
+			LegacyStatusPending: true, PolicyActive: true, PolicyCutoffPassed: true, RuleActivated: true,
 		},
 	}
 	if !joinRequestRetryable(base) {
@@ -23,6 +23,8 @@ func TestJoinRequestRetryableMatchesStoreEligibility(t *testing.T) {
 		func(value *joinrequests.Request) { value.Retry.PolicyActive = false },
 		func(value *joinrequests.Request) { value.Retry.AutomaticReviewFailed = true },
 		func(value *joinrequests.Request) { value.Retry.LegacyStatusPending = false },
+		func(value *joinrequests.Request) { value.Retry.PolicyCutoffPassed = false },
+		func(value *joinrequests.Request) { value.Retry.RuleActivated = false },
 		func(value *joinrequests.Request) { value.DecisionStatus = joinrequests.DecisionApproved },
 	} {
 		value := base

@@ -1,7 +1,11 @@
 package plugin
 
 import (
+	"context"
+	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -90,3 +94,51 @@ func TestGatewayRejectsPlaceholderToken(t *testing.T) {
 }
 
 func int64Pointer(value int64) *int64 { return &value }
+
+func TestRuntimeSendsPluginToken(t *testing.T) {
+	var commandAuth, observeAuth string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/command":
+			commandAuth = r.Header.Get("Authorization")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"handled":true,"reply":{"text":"ok"}}`))
+		case "/event":
+			observeAuth = r.Header.Get("Authorization")
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	manifest := "id: demo\nname: Demo\nversion: 0.1.0\ncommands:\n  - name: /demo\n    url: " + server.URL + "/command\n"
+	if err := os.WriteFile(filepath.Join(dir, "demo", "plugin.yaml"), []byte(manifest), 0o600); err != nil {
+		if mkdirErr := os.MkdirAll(filepath.Join(dir, "demo"), 0o700); mkdirErr != nil {
+			t.Fatal(mkdirErr)
+		}
+		if err = os.WriteFile(filepath.Join(dir, "demo", "plugin.yaml"), []byte(manifest), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runtime, err := NewRuntime(RuntimeOptions{
+		Catalog: NewCatalog(dir), Settings: &Service{},
+		PluginToken: func(string) string { return "secret-token" },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtime.DispatchCommand(context.Background(), "demo", "/demo", MessageEvent{GroupID: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if commandAuth != "Bearer secret-token" {
+		t.Fatalf("command authorization = %q", commandAuth)
+	}
+	runtime.sendObserve(context.Background(), observeTask{
+		pluginID: "demo", url: server.URL + "/event", event: MessageEvent{GroupID: 1},
+	})
+	if observeAuth != "Bearer secret-token" {
+		t.Fatalf("observe authorization = %q", observeAuth)
+	}
+}

@@ -224,6 +224,12 @@ func buildApplication(
 		Catalog: pluginCatalog, Settings: pluginService, Status: pluginService.StatusRegistry(),
 		CommandTimeout: time.Duration(cfg.Plugins.CommandTimeoutMS) * time.Millisecond,
 		ObserveQueue:   cfg.Plugins.ObserveQueue, Logger: log.Default(),
+		PluginToken: func(pluginID string) string {
+			if token := cfg.Plugins.Gateway.Tokens[pluginID]; token != "" {
+				return token
+			}
+			return cfg.Plugins.Gateway.Token
+		},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("initialize plugin runtime: %w", err)

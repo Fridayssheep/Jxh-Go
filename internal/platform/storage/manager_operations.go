@@ -882,12 +882,19 @@ func (s *Store) RecordAutomaticReviewFailure(ctx context.Context, mutation joinr
 		}
 		retries := uint64(row.AutoReviewRetries)
 		var retryAfter *time.Time
-		paused := true
-		if mutation.RetryEnabled && retries < mutation.MaxRetries {
+		paused := false
+		switch {
+		case !mutation.RetryEnabled:
+			// Keep the pre-retry-switch behavior: a transient dependency failure
+			// is recorded, but the request is retried by the next five-second
+			// round instead of being paused forever.
+			retries = 0
+		case retries < mutation.MaxRetries:
 			retries++
 			next := mutation.Context.OccurredAt.UTC().Add(joinrequests.AutomaticRetryBackoff(retries))
 			retryAfter = &next
-			paused = false
+		default:
+			paused = true
 		}
 		update := tx.Model(&GroupJoinRequest{}).
 			Where("id = ? AND revision = ? AND decision_status = ?", row.InternalID, mutation.ExpectedVersion, joinrequests.DecisionPending).

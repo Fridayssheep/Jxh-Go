@@ -373,6 +373,8 @@ CREATE TABLE `group_join_policies` (
   `mode` varchar(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'ai_fields_complete',
   `required_fields` json NOT NULL,
   `auto_reject` tinyint(1) NOT NULL DEFAULT '0',
+  `ai_retry_enabled` tinyint(1) NOT NULL DEFAULT '0' COMMENT 'AI 解析与自动审核自动重试开关',
+  `ai_retry_max_attempts` int unsigned NOT NULL DEFAULT '3' COMMENT '自动重试次数上限（不含首次尝试）',
   `revision` int unsigned NOT NULL DEFAULT '1',
   `updated_by_type` varchar(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   `updated_by_user_id` varchar(64) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL,
@@ -385,6 +387,7 @@ CREATE TABLE `group_join_policies` (
   KEY `idx_group_join_policies_enabled_cursor` (`enabled`,`updated_at`,`group_id`),
   CONSTRAINT `chk_group_join_policies_actor_role` CHECK (((`updated_by_role` is null) or (`updated_by_role` in (_ascii'super_admin',_ascii'maintainer',_ascii'observer')))),
   CONSTRAINT `chk_group_join_policies_actor_type` CHECK ((`updated_by_type` in (_ascii'admin_user',_ascii'qq_user',_ascii'system'))),
+  CONSTRAINT `chk_group_join_policies_ai_retry_max` CHECK ((`ai_retry_max_attempts` between 1 and 10)),
   CONSTRAINT `chk_group_join_policies_fields` CHECK (((json_type(`required_fields`) = _utf8mb4'ARRAY') and (json_length(`required_fields`) = 3) and (json_type(json_extract(`required_fields`,_utf8mb4'$[0]')) = _utf8mb4'STRING') and (json_type(json_extract(`required_fields`,_utf8mb4'$[1]')) = _utf8mb4'STRING') and (json_type(json_extract(`required_fields`,_utf8mb4'$[2]')) = _utf8mb4'STRING') and json_contains(`required_fields`,json_quote(_utf8mb4'student_id'),_utf8mb4'$') and json_contains(`required_fields`,json_quote(_utf8mb4'name'),_utf8mb4'$') and json_contains(`required_fields`,json_quote(_utf8mb4'major'),_utf8mb4'$'))),
   CONSTRAINT `chk_group_join_policies_mode` CHECK ((`mode` = _ascii'ai_fields_complete')),
   CONSTRAINT `chk_group_join_policies_revision` CHECK ((`revision` >= 1))
@@ -423,6 +426,11 @@ CREATE TABLE `group_join_requests` (
   `first_seen_at` datetime(3) DEFAULT NULL COMMENT '首次登记时间',
   `last_seen_at` datetime(3) DEFAULT NULL COMMENT '最近出现时间',
   `ai_parsed_at` datetime(3) DEFAULT NULL COMMENT 'AI 解析完成时间',
+  `ai_parse_retries` int unsigned NOT NULL DEFAULT '0' COMMENT 'AI 解析自动重试次数',
+  `ai_parse_retry_after` datetime(3) DEFAULT NULL COMMENT 'AI 解析下次自动重试时间',
+  `auto_review_retries` int unsigned NOT NULL DEFAULT '0' COMMENT '自动审核自动重试次数',
+  `auto_review_retry_after` datetime(3) DEFAULT NULL COMMENT '自动审核下次自动重试时间',
+  `auto_review_paused` tinyint(1) NOT NULL DEFAULT '0' COMMENT '自动审核重试已暂停',
   PRIMARY KEY (`id`),
   UNIQUE KEY `idx_group_join_requests_flag` (`flag`),
   KEY `idx_group_join_requests_group_id` (`group_id`),
@@ -430,6 +438,8 @@ CREATE TABLE `group_join_requests` (
   KEY `idx_group_join_requests_status` (`status`),
   KEY `idx_group_join_requests_last_seen_at` (`last_seen_at`),
   KEY `idx_group_join_requests_ai_parse_status` (`ai_parse_status`),
+  KEY `idx_group_join_requests_ai_parse_retry` (`ai_parse_status`,`ai_parse_retry_after`),
+  KEY `idx_group_join_requests_auto_review_retry` (`decision_status`,`auto_review_paused`,`auto_review_retry_after`),
   KEY `idx_group_join_requests_group_decision_cursor` (`group_id`,`decision_status`,`last_seen_at`,`id`),
   KEY `idx_group_join_requests_observed_cursor` (`observed_status`,`last_seen_at`,`id`),
   KEY `idx_group_join_requests_user_cursor` (`user_id`,`last_seen_at`,`id`),
@@ -686,6 +696,15 @@ CREATE TABLE `join_evidence_rebuild_operations` (
   PRIMARY KEY (`actor_id`,`idempotency_key`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
+CREATE TABLE `join_request_retry_operations` (
+  `actor_id` varchar(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `idempotency_key` varchar(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `request_id` varchar(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+  `result_json` json NOT NULL,
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`actor_id`,`idempotency_key`,`request_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
 -- Baseline rows required by runtime serialization and validation.
 INSERT INTO `feature_settings`
   (`setting_id`, `scope_type`, `group_id`, `settings_json`, `revision`, `updated_by_type`, `updated_by_user_id`, `updated_by_qq_user_id`, `updated_by_display_name`, `updated_by_role`)
@@ -710,6 +729,10 @@ INSERT INTO `schema_migrations` (`version`, `name`, `applied_at`)
 VALUES (3, '003_join_approval_v3.sql', CURRENT_TIMESTAMP(3));
 INSERT INTO `schema_migrations` (`version`, `name`, `applied_at`)
 VALUES (4, '004_join_approval_v4.sql', CURRENT_TIMESTAMP(3));
+INSERT INTO `schema_migrations` (`version`, `name`, `applied_at`)
+VALUES (5, '005_join_approval_ai_retry.sql', CURRENT_TIMESTAMP(3));
+INSERT INTO `schema_migrations` (`version`, `name`, `applied_at`)
+VALUES (7, '007_join_request_retry_operations.sql', CURRENT_TIMESTAMP(3));
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
 
 /*!40101 SET SQL_MODE=@OLD_SQL_MODE */;

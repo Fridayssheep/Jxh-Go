@@ -55,6 +55,18 @@ type joinEvidenceRebuildOperationRow struct {
 
 func (joinEvidenceRebuildOperationRow) TableName() string { return "join_evidence_rebuild_operations" }
 
+type joinRequestRetryOperationRow struct {
+	ActorID        string    `gorm:"column:actor_id;primaryKey"`
+	IdempotencyKey string    `gorm:"column:idempotency_key;primaryKey"`
+	RequestID      string    `gorm:"column:request_id;primaryKey"`
+	ResultJSON     []byte    `gorm:"column:result_json"`
+	CreatedAt      time.Time `gorm:"column:created_at"`
+}
+
+func (joinRequestRetryOperationRow) TableName() string {
+	return "join_request_retry_operations"
+}
+
 func (joinMajorCodeSampleRow) TableName() string { return "join_major_code_samples" }
 
 type admissionRosterVersionRow struct {

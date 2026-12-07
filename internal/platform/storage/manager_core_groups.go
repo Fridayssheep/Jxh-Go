@@ -371,12 +371,13 @@ func ensureManagerJoinPolicy(tx *gorm.DB, groupID int64, createdAt time.Time) er
 		return err
 	}
 	return tx.Exec(`INSERT INTO group_join_policies
-(group_id, enabled, mode, required_fields, auto_reject, revision,
+(group_id, enabled, mode, required_fields, auto_reject, ai_retry_enabled, ai_retry_max_attempts, revision,
  updated_by_type, updated_by_user_id, updated_by_qq_user_id, updated_by_display_name, updated_by_role,
  created_at, updated_at)
-VALUES (?, FALSE, ?, ?, FALSE, 1, ?, NULL, NULL, 'system', NULL, ?, ?)
+VALUES (?, FALSE, ?, ?, FALSE, FALSE, ?, 1, ?, NULL, NULL, 'system', NULL, ?, ?)
 ON DUPLICATE KEY UPDATE group_id = group_join_policies.group_id`,
-		groupID, joinrequests.PolicyModeAIFieldsComplete, requiredFields, string(audit.ActorSystem),
+		groupID, joinrequests.PolicyModeAIFieldsComplete, requiredFields, joinrequests.DefaultAIRetryMaxAttempts,
+		string(audit.ActorSystem),
 		createdAt.UTC(), createdAt.UTC(),
 	).Error
 }
@@ -697,7 +698,9 @@ func loadManagerJoinPolicySummaries(
 			return nil, errManagerInvalidState
 		}
 		result[row.GroupID] = groups.JoinRequestPolicySummary{
-			Enabled: row.Enabled, AutoReject: row.AutoReject, Version: row.Revision,
+			Enabled: row.Enabled, AutoReject: row.AutoReject,
+			AIRetryEnabled: row.AIRetryEnabled, AIRetryMaxAttempts: row.AIRetryMaxAttempts,
+			Version: row.Revision,
 		}
 	}
 	if len(result) != len(models) {

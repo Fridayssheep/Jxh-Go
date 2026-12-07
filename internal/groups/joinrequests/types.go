@@ -69,6 +69,11 @@ const (
 
 const PolicyModeAIFieldsComplete = "ai_fields_complete"
 
+const (
+	DefaultAIRetryMaxAttempts = 3
+	MaxAIRetryMaxAttempts     = 10
+)
+
 var requiredPolicyFields = [...]string{"student_id", "name", "major"}
 
 func PolicyRequiredFields() []string {
@@ -95,6 +100,14 @@ type AIParseResult struct {
 	CompletedAt *time.Time
 }
 
+type RetryState struct {
+	AIParseRetries    uint64
+	AIParseRetryAfter *time.Time
+	ReviewRetries     uint64
+	ReviewRetryAfter  *time.Time
+	ReviewPaused      bool
+}
+
 type Request struct {
 	ID                  string
 	Group               GroupReference
@@ -116,22 +129,72 @@ type Request struct {
 	Comment             *string
 	FirstObservedAt     time.Time
 	LastObservedAt      time.Time
+	Retry               RetryState
 }
 
 type Policy struct {
-	GroupID        string
-	Enabled        bool
-	Mode           string
-	RequiredFields []string
-	AutoReject     bool
-	Version        uint64
-	UpdatedAt      time.Time
-	UpdatedBy      *audit.Actor
+	GroupID            string
+	Enabled            bool
+	Mode               string
+	RequiredFields     []string
+	AutoReject         bool
+	AIRetryEnabled     bool
+	AIRetryMaxAttempts uint64
+	Version            uint64
+	UpdatedAt          time.Time
+	UpdatedBy          *audit.Actor
 }
 
 type PolicyPatch struct {
-	Enabled    auth.Field[bool]
-	AutoReject auth.Field[bool]
+	Enabled            auth.Field[bool]
+	AutoReject         auth.Field[bool]
+	AIRetryEnabled     auth.Field[bool]
+	AIRetryMaxAttempts auth.Field[uint64]
+}
+
+type ReviewFailureMutation struct {
+	Context         MutationContext
+	RequestID       string
+	ExpectedVersion uint64
+	Review          AutomaticReview
+	RetryEnabled    bool
+	MaxRetries      uint64
+}
+
+type RetryMutation struct {
+	Context         MutationContext
+	RequestID       string
+	GroupID         string
+	ExpectedVersion uint64
+	IdempotencyKey  string
+}
+
+type RetryOutcome string
+
+const (
+	RetryQueued      RetryOutcome = "queued"
+	RetryConflict    RetryOutcome = "conflict"
+	RetryNotFound    RetryOutcome = "not_found"
+	RetryNotEligible RetryOutcome = "not_retryable"
+	RetryFailed      RetryOutcome = "error"
+)
+
+type RetryInput struct {
+	GroupID string
+	Items   []VersionedRequest
+}
+
+type RetryItemResult struct {
+	RequestID string
+	Request   *Request
+	Outcome   RetryOutcome
+	Error     *ItemError
+}
+
+type RetryResult struct {
+	Items       []RetryItemResult
+	QueuedCount uint64
+	FailedCount uint64
 }
 
 type Decision struct {

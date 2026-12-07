@@ -197,9 +197,11 @@ type groupFeatureDTO struct {
 }
 
 type groupJoinRequestPolicyDTO struct {
-	Enabled    bool   `json:"enabled"`
-	AutoReject bool   `json:"auto_reject"`
-	Version    uint64 `json:"version"`
+	Enabled            bool   `json:"enabled"`
+	AutoReject         bool   `json:"auto_reject"`
+	AIRetryEnabled     bool   `json:"ai_retry_enabled"`
+	AIRetryMaxAttempts uint64 `json:"ai_retry_max_attempts"`
+	Version            uint64 `json:"version"`
 }
 
 type groupDTO struct {
@@ -267,6 +269,7 @@ func mapGroup(value groups.Group) groupDTO {
 		BotRole: value.BotRole, SnapshotState: value.SnapshotState, LastSyncedAt: value.LastSyncedAt.UTC(), Features: features,
 		JoinRequestPolicy: groupJoinRequestPolicyDTO{
 			Enabled: value.JoinRequestPolicy.Enabled, AutoReject: value.JoinRequestPolicy.AutoReject,
+			AIRetryEnabled: value.JoinRequestPolicy.AIRetryEnabled, AIRetryMaxAttempts: value.JoinRequestPolicy.AIRetryMaxAttempts,
 			Version: value.JoinRequestPolicy.Version,
 		},
 	}

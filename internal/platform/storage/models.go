@@ -55,6 +55,12 @@ type GroupJoinRequest struct {
 	FirstSeenAt     time.Time
 	LastSeenAt      time.Time  `gorm:"index"`
 	AIParsedAt      *time.Time `gorm:"column:ai_parsed_at"`
+
+	AIParseRetries       uint       `gorm:"column:ai_parse_retries"`
+	AIParseRetryAfter    *time.Time `gorm:"column:ai_parse_retry_after"`
+	AutoReviewRetries    uint       `gorm:"column:auto_review_retries"`
+	AutoReviewRetryAfter *time.Time `gorm:"column:auto_review_retry_after"`
+	AutoReviewPaused     bool       `gorm:"column:auto_review_paused"`
 }
 
 func (GroupJoinRequest) TableName() string {

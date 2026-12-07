@@ -126,6 +126,7 @@ var alreadyAppliedErrorNumbers = map[uint16]struct{}{
 	1060: {}, // ER_DUP_FIELDNAME
 	1061: {}, // ER_DUP_KEYNAME
 	1826: {}, // ER_FK_DUP_NAME
+	3822: {}, // ER_CHECK_CONSTRAINT_DUP_NAME
 }
 
 func isAlreadyAppliedError(err error) bool {

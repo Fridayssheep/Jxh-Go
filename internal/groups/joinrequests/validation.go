@@ -69,11 +69,15 @@ func validApplicantMajor(value string) bool {
 func validPolicy(value Policy) bool {
 	return validGroupID(value.GroupID) && value.Mode == PolicyModeAIFieldsComplete &&
 		slices.Equal(value.RequiredFields, requiredPolicyFields[:]) && value.Version > 0 &&
+		value.AIRetryMaxAttempts >= 1 && value.AIRetryMaxAttempts <= MaxAIRetryMaxAttempts &&
 		validUTCTime(value.UpdatedAt) && validOptionalActor(value.UpdatedBy)
 }
 
 func validPolicyPatch(value PolicyPatch) bool {
-	return value.Enabled.Set || value.AutoReject.Set
+	if value.AIRetryMaxAttempts.Set && (value.AIRetryMaxAttempts.Value < 1 || value.AIRetryMaxAttempts.Value > MaxAIRetryMaxAttempts) {
+		return false
+	}
+	return value.Enabled.Set || value.AutoReject.Set || value.AIRetryEnabled.Set || value.AIRetryMaxAttempts.Set
 }
 
 func validRequest(value Request, detail bool) bool {
@@ -82,7 +86,7 @@ func validRequest(value Request, detail bool) bool {
 		!validText(value.VerificationMessage, 2000, true) || !validSubType(value.SubType) || !validRequestSource(value.Source) ||
 		!validObservedStatus(value.ObservedStatus) || !validDecisionStatus(value.DecisionStatus) ||
 		!validOptionalDecisionSource(value.DecisionSource) || !validAIParse(value.AIParse) || !validUTCTime(value.RequestedAt) ||
-		value.Version == 0 || !validOptionalID(value.LastDecisionID, 256) {
+		value.Version == 0 || !validOptionalID(value.LastDecisionID, 256) || !validRetryState(value.Retry) {
 		return false
 	}
 	if value.AutomaticReview != nil && !validAutomaticReview(*value.AutomaticReview) {
@@ -93,6 +97,11 @@ func validRequest(value Request, detail bool) bool {
 	}
 	return validOptionalString(value.Comment, 500) && validUTCTime(value.FirstObservedAt) && validUTCTime(value.LastObservedAt) &&
 		!value.LastObservedAt.Before(value.FirstObservedAt)
+}
+
+func validRetryState(value RetryState) bool {
+	return value.AIParseRetries <= MaxAIRetryMaxAttempts && value.ReviewRetries <= MaxAIRetryMaxAttempts &&
+		validOptionalUTCTime(value.AIParseRetryAfter) && validOptionalUTCTime(value.ReviewRetryAfter)
 }
 
 func validAIParse(value AIParseResult) bool {
@@ -210,6 +219,23 @@ func validDecisionInput(value DecisionInput) bool {
 func validBulkInput(value BulkInput) bool {
 	if !validGroupID(value.GroupID) || !validAction(value.Action) ||
 		!validText(value.Reason, 500, value.Action == ActionApprove) || len(value.Items) < 1 || len(value.Items) > 20 {
+		return false
+	}
+	seen := make(map[string]struct{}, len(value.Items))
+	for _, item := range value.Items {
+		if !validRequestID(item.ID) || item.Version == 0 {
+			return false
+		}
+		if _, duplicate := seen[item.ID]; duplicate {
+			return false
+		}
+		seen[item.ID] = struct{}{}
+	}
+	return true
+}
+
+func validRetryInput(value RetryInput) bool {
+	if !validGroupID(value.GroupID) || len(value.Items) < 1 || len(value.Items) > 20 {
 		return false
 	}
 	seen := make(map[string]struct{}, len(value.Items))

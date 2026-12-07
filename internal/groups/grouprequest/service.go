@@ -35,6 +35,8 @@ const (
 	maxAIParseAttempts = 3
 	aiParseBatchSize   = 10
 	aiParseInterval    = 2 * time.Second
+	aiRetryBatchSize   = 20
+	aiRetryInterval    = 30 * time.Second
 )
 
 type Record struct {
@@ -53,6 +55,7 @@ type Record struct {
 	SystemRawJSON   string
 	AIParseStatus   string
 	AIParseAttempts uint
+	AIParseRetries  uint
 	RequestedAt     time.Time
 	ProcessedAt     *time.Time
 	FirstSeenAt     time.Time
@@ -74,7 +77,10 @@ type Store interface {
 	ListGroupJoinRequests(ctx context.Context, limit int) ([]Record, error)
 	ListPendingGroupJoinRequests(ctx context.Context, limit int) ([]Record, error)
 	CompleteGroupJoinRequestAI(ctx context.Context, id uint64, fields ExtractedFields, at time.Time) error
-	FailGroupJoinRequestAI(ctx context.Context, id uint64, maxAttempts int) error
+	FailGroupJoinRequestAI(ctx context.Context, id uint64, maxAttempts int, at time.Time) error
+	// RequeueGroupJoinRequestAIRetries restores failed parses to pending when the
+	// group policy allows another automatic retry and the backoff has elapsed.
+	RequeueGroupJoinRequestAIRetries(ctx context.Context, at time.Time, limit int) ([]string, error)
 }
 
 type ExtractedFields struct {
@@ -199,15 +205,34 @@ func (s *Service) RunAIParser(ctx context.Context) {
 		return
 	}
 	s.processPendingAI(ctx)
-	ticker := time.NewTicker(aiParseInterval)
-	defer ticker.Stop()
+	s.requeueAIRetries(ctx)
+	parseTicker := time.NewTicker(aiParseInterval)
+	retryTicker := time.NewTicker(aiRetryInterval)
+	defer parseTicker.Stop()
+	defer retryTicker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-parseTicker.C:
 			s.processPendingAI(ctx)
+		case <-retryTicker.C:
+			s.requeueAIRetries(ctx)
 		}
+	}
+}
+
+func (s *Service) requeueAIRetries(ctx context.Context) {
+	defer safego.Recover("group request AI retry")
+	flags, err := s.store.RequeueGroupJoinRequestAIRetries(ctx, s.now().UTC(), aiRetryBatchSize)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("requeue group request AI retries failed: %v", err)
+		}
+		return
+	}
+	for _, flag := range flags {
+		s.publish(events.EventJoinRequestUpdated, flag, "join_request_ai_retry_queued")
 	}
 }
 
@@ -228,7 +253,7 @@ func (s *Service) processPendingAI(ctx context.Context) {
 				return
 			}
 			log.Printf("parse group request with AI failed: id=%d: %v", record.ID, err)
-			if markErr := s.store.FailGroupJoinRequestAI(ctx, record.ID, maxAIParseAttempts); markErr != nil {
+			if markErr := s.store.FailGroupJoinRequestAI(ctx, record.ID, maxAIParseAttempts, s.now().UTC()); markErr != nil {
 				log.Printf("mark group request AI parse failed: id=%d: %v", record.ID, markErr)
 			} else {
 				s.publish(events.EventJoinRequestUpdated, record.Flag, "join_request_ai_failed")

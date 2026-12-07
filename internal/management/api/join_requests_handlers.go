@@ -27,6 +27,8 @@ type JoinRequestOperations interface {
 	ListDecisions(context.Context, auth.Principal, joinrequests.DecisionListQuery) (joinrequests.Page[joinrequests.Decision], error)
 	Decide(context.Context, auth.Principal, string, uint64, joinrequests.DecisionInput, string, auth.MutationContext) (joinrequests.DecisionResult, error)
 	BulkDecide(context.Context, auth.Principal, joinrequests.BulkInput, string, auth.MutationContext) (joinrequests.BulkResult, error)
+	Retry(context.Context, auth.Principal, string, uint64, string, auth.MutationContext) (joinrequests.Request, error)
+	RetryBulk(context.Context, auth.Principal, joinrequests.RetryInput, string, auth.MutationContext) (joinrequests.RetryResult, error)
 	ListMajorEvidence(context.Context, auth.Principal, joinrequests.MajorEvidenceListQuery) (joinrequests.Page[joinrequests.EvidenceSummary], joinrequests.RuleState, error)
 	GetAutomaticRuleConfiguration(auth.Principal) (joinrequests.AutomaticRuleConfiguration, error)
 	ListMajorEvidenceSamples(context.Context, auth.Principal, joinrequests.EvidenceListQuery) (joinrequests.Page[joinrequests.EvidenceSample], error)
@@ -69,9 +71,11 @@ func (h *JoinRequestHandlers) Register(router *Router) error {
 		{http.MethodPatch, "/api/admin/v1/groups/{group_id}/join-request-policy", mutationRoute(auth.PermissionJoinPoliciesWrite), h.updatePolicy},
 		{http.MethodGet, "/api/admin/v1/join-requests", RouteOptions{Permission: auth.PermissionJoinRequestsRead}, h.list},
 		{http.MethodPost, "/api/admin/v1/join-requests/bulk-decisions", mutationRoute(auth.PermissionJoinRequestsDecide), h.bulkDecide},
+		{http.MethodPost, "/api/admin/v1/join-requests/bulk-retries", mutationRoute(auth.PermissionJoinRequestsDecide), h.bulkRetry},
 		{http.MethodGet, "/api/admin/v1/join-requests/{request_id}", RouteOptions{Permission: auth.PermissionJoinRequestsRead}, h.get},
 		{http.MethodGet, "/api/admin/v1/join-requests/{request_id}/decisions", RouteOptions{Permission: auth.PermissionJoinRequestsRead}, h.listDecisions},
 		{http.MethodPost, "/api/admin/v1/join-requests/{request_id}/decisions", mutationRoute(auth.PermissionJoinRequestsDecide), h.decide},
+		{http.MethodPost, "/api/admin/v1/join-requests/{request_id}/retries", mutationRoute(auth.PermissionJoinRequestsDecide), h.retry},
 	}
 	for _, route := range routes {
 		if err := router.HandleFunc(route.method, route.pattern, route.options, route.handler); err != nil {
@@ -309,8 +313,10 @@ func (h *JoinRequestHandlers) getPolicy(w http.ResponseWriter, r *http.Request) 
 }
 
 type joinPolicyPatchRequest struct {
-	Enabled    *bool `json:"enabled"`
-	AutoReject *bool `json:"auto_reject"`
+	Enabled            *bool   `json:"enabled"`
+	AutoReject         *bool   `json:"auto_reject"`
+	AIRetryEnabled     *bool   `json:"ai_retry_enabled"`
+	AIRetryMaxAttempts *uint64 `json:"ai_retry_max_attempts"`
 }
 
 func (h *JoinRequestHandlers) updatePolicy(w http.ResponseWriter, r *http.Request) {
@@ -326,7 +332,7 @@ func (h *JoinRequestHandlers) updatePolicy(w http.ResponseWriter, r *http.Reques
 	if !decodeRequestJSON(w, r, &body) {
 		return
 	}
-	if body.Enabled == nil && body.AutoReject == nil {
+	if body.Enabled == nil && body.AutoReject == nil && body.AIRetryEnabled == nil && body.AIRetryMaxAttempts == nil {
 		writeAPIError(w, r, http.StatusBadRequest, CodeBadRequest, "join request policy patch is empty", nil, false)
 		return
 	}
@@ -336,6 +342,12 @@ func (h *JoinRequestHandlers) updatePolicy(w http.ResponseWriter, r *http.Reques
 	}
 	if body.AutoReject != nil {
 		patch.AutoReject = auth.Field[bool]{Set: true, Value: *body.AutoReject}
+	}
+	if body.AIRetryEnabled != nil {
+		patch.AIRetryEnabled = auth.Field[bool]{Set: true, Value: *body.AIRetryEnabled}
+	}
+	if body.AIRetryMaxAttempts != nil {
+		patch.AIRetryMaxAttempts = auth.Field[uint64]{Set: true, Value: *body.AIRetryMaxAttempts}
 	}
 	identity, _ := AuthFromContext(r.Context())
 	policy, err := h.service.UpdatePolicy(r.Context(), principalFromAuth(identity), groupID, revision,
@@ -484,6 +496,68 @@ func (h *JoinRequestHandlers) bulkDecide(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, mapBulkJoinDecisionResult(result, RequestIDFromContext(r.Context())))
 }
 
+func (h *JoinRequestHandlers) retry(w http.ResponseWriter, r *http.Request) {
+	requestID, ok := joinRequestPathID(w, r)
+	if !ok {
+		return
+	}
+	revision, ok := requiredRevision(w, r)
+	if !ok {
+		return
+	}
+	idempotencyKey, ok := requiredIdempotencyKey(w, r)
+	if !ok {
+		return
+	}
+	identity, _ := AuthFromContext(r.Context())
+	value, err := h.service.Retry(r.Context(), principalFromAuth(identity), requestID, revision,
+		idempotencyKey, mutationContextFromRequest(r))
+	if err != nil {
+		h.writeServiceError(w, r, err)
+		return
+	}
+	setRevisionETag(w, value.Version)
+	writeJSON(w, http.StatusOK, mapJoinRequest(value))
+}
+
+type bulkJoinRetryItemRequest struct {
+	RequestID string  `json:"request_id"`
+	Version   *uint64 `json:"version"`
+}
+
+type bulkJoinRetryRequest struct {
+	GroupID string                     `json:"group_id"`
+	Items   []bulkJoinRetryItemRequest `json:"items"`
+}
+
+func (h *JoinRequestHandlers) bulkRetry(w http.ResponseWriter, r *http.Request) {
+	idempotencyKey, ok := requiredIdempotencyKey(w, r)
+	if !ok {
+		return
+	}
+	var body bulkJoinRetryRequest
+	if !decodeRequestJSON(w, r, &body) {
+		return
+	}
+	items := make([]joinrequests.VersionedRequest, len(body.Items))
+	for index, item := range body.Items {
+		if item.Version == nil {
+			writeAPIError(w, r, http.StatusBadRequest, CodeBadRequest, "join request item version is required", nil, false)
+			return
+		}
+		items[index] = joinrequests.VersionedRequest{ID: item.RequestID, Version: *item.Version}
+	}
+	identity, _ := AuthFromContext(r.Context())
+	result, err := h.service.RetryBulk(r.Context(), principalFromAuth(identity), joinrequests.RetryInput{
+		GroupID: body.GroupID, Items: items,
+	}, idempotencyKey, mutationContextFromRequest(r))
+	if err != nil {
+		h.writeServiceError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, mapBulkJoinRetryResult(result, RequestIDFromContext(r.Context())))
+}
+
 func (h *JoinRequestHandlers) writeServiceError(w http.ResponseWriter, r *http.Request, err error) {
 	var rosterValidation *joinrequests.AdmissionRosterValidationError
 	switch {
@@ -507,6 +581,8 @@ func (h *JoinRequestHandlers) writeServiceError(w http.ResponseWriter, r *http.R
 		writeAPIError(w, r, http.StatusConflict, "decision_persistence_pending", "decision was attempted; poll the request status before retrying", nil, false)
 	case errors.Is(err, joinrequests.ErrConflict):
 		writeAPIError(w, r, http.StatusConflict, "resource_state_conflict", "join request was changed or is already processing", nil, false)
+	case errors.Is(err, joinrequests.ErrNotRetryable):
+		writeAPIError(w, r, http.StatusConflict, "not_retryable", "join request is no longer pending or has nothing to retry", nil, false)
 	case errors.Is(err, joinrequests.ErrDependencyUnavailable):
 		w.Header().Set("Retry-After", "3")
 		writeAPIError(w, r, http.StatusServiceUnavailable, "dependency_unavailable", "NapCat is currently unavailable", nil, true)
@@ -646,14 +722,16 @@ func joinRequestPathID(w http.ResponseWriter, r *http.Request) (string, bool) {
 }
 
 type joinPolicyDTO struct {
-	GroupID        string         `json:"group_id"`
-	Enabled        bool           `json:"enabled"`
-	Mode           string         `json:"mode"`
-	RequiredFields []string       `json:"required_fields"`
-	AutoReject     bool           `json:"auto_reject"`
-	Version        uint64         `json:"version"`
-	UpdatedAt      time.Time      `json:"updated_at"`
-	UpdatedBy      *auditActorDTO `json:"updated_by"`
+	GroupID            string         `json:"group_id"`
+	Enabled            bool           `json:"enabled"`
+	Mode               string         `json:"mode"`
+	RequiredFields     []string       `json:"required_fields"`
+	AutoReject         bool           `json:"auto_reject"`
+	AIRetryEnabled     bool           `json:"ai_retry_enabled"`
+	AIRetryMaxAttempts uint64         `json:"ai_retry_max_attempts"`
+	Version            uint64         `json:"version"`
+	UpdatedAt          time.Time      `json:"updated_at"`
+	UpdatedBy          *auditActorDTO `json:"updated_by"`
 }
 
 type aiApplicantFieldsDTO struct {
@@ -676,6 +754,14 @@ type joinGroupReferenceDTO struct {
 	Name string `json:"name"`
 }
 
+type joinRequestRetryStateDTO struct {
+	AIParseRetries    uint64     `json:"ai_parse_retries"`
+	AIParseRetryAfter *time.Time `json:"ai_parse_retry_after"`
+	ReviewRetries     uint64     `json:"review_retries"`
+	ReviewRetryAfter  *time.Time `json:"review_retry_after"`
+	ReviewPaused      bool       `json:"review_paused"`
+}
+
 type joinRequestSummaryDTO struct {
 	RequestID           string                        `json:"request_id"`
 	Group               joinGroupReferenceDTO         `json:"group"`
@@ -690,6 +776,8 @@ type joinRequestSummaryDTO struct {
 	AIParse             aiParseResultDTO              `json:"ai_parse"`
 	StudentIDAssessment studentIDAssessmentDTO        `json:"student_id_assessment"`
 	AutomaticReview     *joinrequests.AutomaticReview `json:"automatic_review"`
+	Retry               joinRequestRetryStateDTO      `json:"retry"`
+	Retryable           bool                          `json:"retryable"`
 	RequestedAt         time.Time                     `json:"requested_at"`
 	Overdue             bool                          `json:"overdue"`
 	Version             uint64                        `json:"version"`
@@ -755,10 +843,24 @@ type bulkJoinDecisionResultDTO struct {
 	UnknownCount   uint64                          `json:"unknown_count"`
 }
 
+type bulkJoinRetryItemResultDTO struct {
+	RequestID   string                    `json:"request_id"`
+	Outcome     joinrequests.RetryOutcome `json:"outcome"`
+	JoinRequest *joinRequestSummaryDTO    `json:"join_request"`
+	Error       *Error                    `json:"error"`
+}
+
+type bulkJoinRetryResultDTO struct {
+	Items       []bulkJoinRetryItemResultDTO `json:"items"`
+	QueuedCount uint64                       `json:"queued_count"`
+	FailedCount uint64                       `json:"failed_count"`
+}
+
 func mapJoinPolicy(value joinrequests.Policy) joinPolicyDTO {
 	return joinPolicyDTO{
 		GroupID: value.GroupID, Enabled: value.Enabled, Mode: value.Mode,
 		RequiredFields: append([]string(nil), value.RequiredFields...), AutoReject: value.AutoReject,
+		AIRetryEnabled: value.AIRetryEnabled, AIRetryMaxAttempts: value.AIRetryMaxAttempts,
 		Version: value.Version, UpdatedAt: value.UpdatedAt.UTC(), UpdatedBy: mapOptionalAuditActor(value.UpdatedBy),
 	}
 }
@@ -788,9 +890,22 @@ func mapJoinRequestSummary(value joinrequests.Request) joinRequestSummaryDTO {
 		ObservedStatus: value.ObservedStatus, DecisionStatus: value.DecisionStatus, DecisionSource: value.DecisionSource,
 		AIParse: mapAIParse(value.AIParse), StudentIDAssessment: mapStudentIDAssessment(value.StudentIDAssessment),
 		AutomaticReview: value.AutomaticReview,
-		RequestedAt:     value.RequestedAt.UTC(), Overdue: value.Overdue,
+		Retry: joinRequestRetryStateDTO{
+			AIParseRetries: value.Retry.AIParseRetries, AIParseRetryAfter: utcTimePointer(value.Retry.AIParseRetryAfter),
+			ReviewRetries: value.Retry.ReviewRetries, ReviewRetryAfter: utcTimePointer(value.Retry.ReviewRetryAfter),
+			ReviewPaused: value.Retry.ReviewPaused,
+		},
+		Retryable:   joinRequestRetryable(value),
+		RequestedAt: value.RequestedAt.UTC(), Overdue: value.Overdue,
 		Version: value.Version, LastDecisionID: value.LastDecisionID,
 	}
+}
+
+func joinRequestRetryable(value joinrequests.Request) bool {
+	return value.DecisionStatus == joinrequests.DecisionPending &&
+		value.ObservedStatus == joinrequests.ObservedPending && value.SubType == joinrequests.SubTypeAdd &&
+		(value.AIParse.Status == joinrequests.AIParseFailed || value.Retry.ReviewPaused ||
+			value.Retry.ReviewRetries > 0 || value.Retry.ReviewRetryAfter != nil)
 }
 
 func mapJoinRequest(value joinrequests.Request) joinRequestDTO {
@@ -832,4 +947,22 @@ func mapBulkJoinDecisionResult(value joinrequests.BulkResult, traceID string) bu
 		GroupID: value.GroupID, Action: value.Action, Items: items,
 		ConfirmedCount: value.ConfirmedCount, FailedCount: value.FailedCount, UnknownCount: value.UnknownCount,
 	}
+}
+
+func mapBulkJoinRetryResult(value joinrequests.RetryResult, traceID string) bulkJoinRetryResultDTO {
+	items := make([]bulkJoinRetryItemResultDTO, len(value.Items))
+	for index, item := range value.Items {
+		items[index] = bulkJoinRetryItemResultDTO{RequestID: item.RequestID, Outcome: item.Outcome}
+		if item.Request != nil {
+			converted := mapJoinRequestSummary(*item.Request)
+			items[index].JoinRequest = &converted
+		}
+		if item.Error != nil {
+			items[index].Error = &Error{
+				Code: item.Error.Code, Message: item.Error.Message, RequestID: traceID,
+				Fields: map[string][]string{}, Retryable: item.Error.Retryable,
+			}
+		}
+	}
+	return bulkJoinRetryResultDTO{Items: items, QueuedCount: value.QueuedCount, FailedCount: value.FailedCount}
 }

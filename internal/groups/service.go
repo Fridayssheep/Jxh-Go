@@ -68,9 +68,11 @@ type Feature struct {
 }
 
 type JoinRequestPolicySummary struct {
-	Enabled    bool
-	AutoReject bool
-	Version    uint64
+	Enabled            bool
+	AutoReject         bool
+	AIRetryEnabled     bool
+	AIRetryMaxAttempts uint64
+	Version            uint64
 }
 
 type Group struct {

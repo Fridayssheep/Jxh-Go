@@ -26,6 +26,7 @@ var (
 	ErrDependencyUnavailable = errors.New("join request dependency unavailable")
 	ErrExternalFailure       = errors.New("join request external action failed")
 	ErrPersistenceFailed     = errors.New("join request persistence failed") // An external result could not be persisted
+	ErrNotRetryable          = errors.New("join request is not retryable")
 
 	// Specific validation errors for better diagnostics
 	ErrAssessmentCountMismatch    = errors.New("assessment count does not match evidence major count")
@@ -50,7 +51,13 @@ type Store interface {
 	BeginDecisions(ctx context.Context, mutation BeginMutation) (Reservation, error)
 	// CompleteDecision atomically finalizes the attempt and request state.
 	CompleteDecision(ctx context.Context, mutation CompletionMutation) (DecisionResult, error)
-	ListAutoCandidates(ctx context.Context, limit int) ([]AutoCandidate, error)
+	ListAutoCandidates(ctx context.Context, at time.Time, limit int) ([]AutoCandidate, error)
+	// RecordAutomaticReviewFailure stores the failed dependency review and its
+	// bounded retry state without starting an external decision.
+	RecordAutomaticReviewFailure(ctx context.Context, mutation ReviewFailureMutation) (Request, error)
+	// RetryRequest resets retry state and requeues AI parsing/review for a request
+	// that is still pending. It never touches a request that already has an attempt.
+	RetryRequest(ctx context.Context, mutation RetryMutation) (Request, error)
 	// RecoverExpiredDecisions marks expired processing leases unknown. It must
 	// never restore pending because the external call may already have run.
 	RecoverExpiredDecisions(ctx context.Context, expiredBefore time.Time, limit int) ([]Request, error)
@@ -266,7 +273,9 @@ func (s *Service) UpdatePolicy(ctx context.Context, principal auth.Principal, gr
 	}
 	if !validPolicy(value) || value.GroupID != groupID || value.Version != revision+1 ||
 		(patch.Enabled.Set && value.Enabled != patch.Enabled.Value) ||
-		(patch.AutoReject.Set && value.AutoReject != patch.AutoReject.Value) {
+		(patch.AutoReject.Set && value.AutoReject != patch.AutoReject.Value) ||
+		(patch.AIRetryEnabled.Set && value.AIRetryEnabled != patch.AIRetryEnabled.Value) ||
+		(patch.AIRetryMaxAttempts.Set && value.AIRetryMaxAttempts != patch.AIRetryMaxAttempts.Value) {
 		return Policy{}, ErrInvalidData
 	}
 	s.publish(groupID, value.Version, "join_request_policy_updated")
@@ -448,6 +457,81 @@ func (s *Service) BulkDecide(ctx context.Context, principal auth.Principal, inpu
 		result.append(item)
 	}
 	return cloneBulkResult(result), nil
+}
+
+func (s *Service) Retry(ctx context.Context, principal auth.Principal, requestID string, revision uint64, idempotencyKey string, request auth.MutationContext) (Request, error) {
+	if !principal.Has(auth.PermissionJoinRequestsDecide) {
+		return Request{}, ErrForbidden
+	}
+	if !validRequestID(requestID) || revision == 0 || !idempotencyKeyPattern.MatchString(idempotencyKey) || !validMutationRequest(request) {
+		return Request{}, ErrInvalidInput
+	}
+	value, err := s.store.RetryRequest(ctx, RetryMutation{
+		Context: mutationContext(principal, request, s.now()), RequestID: requestID,
+		ExpectedVersion: revision, IdempotencyKey: idempotencyKey,
+	})
+	if err != nil {
+		return Request{}, fmt.Errorf("retry join request: %w", err)
+	}
+	if !validRequest(value, true) || value.ID != requestID || value.Version != revision+1 {
+		return Request{}, ErrInvalidData
+	}
+	value = s.normalizeRequest(value)
+	s.publish(value.ID, value.Version, "join_request_retried")
+	return value, nil
+}
+
+func (s *Service) RetryBulk(ctx context.Context, principal auth.Principal, input RetryInput, idempotencyKey string, request auth.MutationContext) (RetryResult, error) {
+	if !principal.Has(auth.PermissionJoinRequestsDecide) {
+		return RetryResult{}, ErrForbidden
+	}
+	if !validRetryInput(input) || !idempotencyKeyPattern.MatchString(idempotencyKey) || !validMutationRequest(request) {
+		return RetryResult{}, ErrInvalidInput
+	}
+	mutation := mutationContext(principal, request, s.now())
+	rule := s.studentIDRuleSnapshot()
+	result := RetryResult{Items: make([]RetryItemResult, 0, len(input.Items))}
+	for _, item := range input.Items {
+		if ctx.Err() != nil {
+			return RetryResult{}, ctx.Err()
+		}
+		value, err := s.store.RetryRequest(ctx, RetryMutation{
+			Context: mutation, RequestID: item.ID, GroupID: input.GroupID,
+			ExpectedVersion: item.Version, IdempotencyKey: idempotencyKey,
+		})
+		retryItem := RetryItemResult{RequestID: item.ID}
+		switch {
+		case err == nil:
+			if !validRequest(value, true) || value.ID != item.ID || value.Version != item.Version+1 {
+				return RetryResult{}, ErrInvalidData
+			}
+			value = s.normalizeRequestWithRule(value, rule)
+			retryItem.Request = &value
+			retryItem.Outcome = RetryQueued
+			result.QueuedCount++
+			s.publish(value.ID, value.Version, "join_request_retried")
+		case errors.Is(err, ErrNotFound):
+			retryItem.Outcome = RetryNotFound
+			retryItem.Error = &ItemError{Code: "not_found", Message: "申请不存在或已被移除"}
+			result.FailedCount++
+		case errors.Is(err, ErrNotRetryable):
+			retryItem.Outcome = RetryNotEligible
+			retryItem.Error = &ItemError{Code: "not_retryable", Message: "申请已处理或没有可重试的失败环节"}
+			result.FailedCount++
+		case errors.Is(err, ErrConflict):
+			retryItem.Outcome = RetryConflict
+			retryItem.Error = &ItemError{Code: "version_conflict", Message: "申请状态已变化，请刷新后重试", Retryable: true}
+			result.FailedCount++
+		default:
+			// Keep a single failed item from aborting the whole batch: earlier items
+			// are already committed, so returning a 5xx would hide their outcomes.
+			retryItem.Outcome = RetryFailed
+			retryItem.Error = &ItemError{Code: "retry_failed", Message: "重试失败，请稍后再试", Retryable: true}
+			result.FailedCount++
+		}
+		result.Items = append(result.Items, retryItem)
+	}
+	return result, nil
 }
 
 func (s *Service) execute(ctx context.Context, item ReservedItem, reason string) (DecisionResult, error) {
@@ -879,6 +963,8 @@ func cloneRequest(value Request) Request {
 	value.RequestedAt = value.RequestedAt.UTC()
 	value.FirstObservedAt = utcOrZero(value.FirstObservedAt)
 	value.LastObservedAt = utcOrZero(value.LastObservedAt)
+	value.Retry.AIParseRetryAfter = cloneTime(value.Retry.AIParseRetryAfter)
+	value.Retry.ReviewRetryAfter = cloneTime(value.Retry.ReviewRetryAfter)
 	return value
 }
 

@@ -211,7 +211,7 @@ func (s *Store) ListGroupJoinRequests(ctx context.Context, limit int) ([]groupre
 func (s *Store) ListPendingGroupJoinRequests(ctx context.Context, limit int) ([]grouprequest.Record, error) {
 	var models []GroupJoinRequest
 	query := s.db.WithContext(ctx).
-		Where("ai_parse_status = ? AND sub_type = ?", grouprequest.AIParsePending, "add").
+		Where("ai_parse_status = ? AND sub_type = ?", grouprequest.AIParsePending, joinrequests.SubTypeAdd).
 		Order("id")
 	if limit > 0 {
 		query = query.Limit(limit)
@@ -228,8 +228,9 @@ func (s *Store) ListPendingGroupJoinRequests(ctx context.Context, limit int) ([]
 
 func (s *Store) CompleteGroupJoinRequestAI(ctx context.Context, id uint64, fields grouprequest.ExtractedFields, at time.Time) error {
 	updates := map[string]any{
-		"ai_parse_status": grouprequest.AIParseSucceeded,
-		"ai_parsed_at":    at,
+		"ai_parse_status":      grouprequest.AIParseSucceeded,
+		"ai_parsed_at":         at,
+		"ai_parse_retry_after": nil,
 	}
 	if fields.StudentID != "" {
 		updates["student_id"] = fields.StudentID
@@ -245,14 +246,69 @@ func (s *Store) CompleteGroupJoinRequestAI(ctx context.Context, id uint64, field
 		Updates(updates).Error
 }
 
-func (s *Store) FailGroupJoinRequestAI(ctx context.Context, id uint64, maxAttempts int) error {
+func (s *Store) FailGroupJoinRequestAI(ctx context.Context, id uint64, maxAttempts int, at time.Time) error {
+	// Only schedule an automatic retry when the group enables it and still has
+	// budget left. Otherwise the failed request keeps a due time that nothing
+	// will ever consume, which the manager renders as a phantom retry plan.
 	return s.db.WithContext(ctx).Exec(
-		`UPDATE group_join_requests
-SET ai_parse_status = IF(ai_parse_attempts + 1 >= ?, ?, ?),
-    ai_parse_attempts = ai_parse_attempts + 1
-WHERE id = ? AND ai_parse_status = ?`,
-		maxAttempts, grouprequest.AIParseFailed, grouprequest.AIParsePending, id, grouprequest.AIParsePending,
+		`UPDATE group_join_requests AS request
+LEFT JOIN group_join_policies AS policy ON policy.group_id = request.group_id
+SET request.ai_parse_status = IF(request.ai_parse_attempts + 1 >= ?, ?, ?),
+    request.ai_parse_retry_after = IF(
+        request.ai_parse_attempts + 1 >= ? AND
+        policy.ai_retry_enabled = TRUE AND
+        request.ai_parse_retries < policy.ai_retry_max_attempts,
+        DATE_ADD(?, INTERVAL LEAST(360, CAST(5 * POW(2, request.ai_parse_retries) AS UNSIGNED)) MINUTE), NULL),
+    request.ai_parse_attempts = request.ai_parse_attempts + 1
+WHERE request.id = ? AND request.ai_parse_status = ?`,
+		maxAttempts, grouprequest.AIParseFailed, grouprequest.AIParsePending,
+		maxAttempts, at.UTC(), id, grouprequest.AIParsePending,
 	).Error
+}
+
+func (s *Store) RequeueGroupJoinRequestAIRetries(ctx context.Context, at time.Time, limit int) ([]string, error) {
+	var flags []string
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var rows []GroupJoinRequest
+		if err := tx.Table("group_join_requests AS request").
+			Select("request.id, request.flag, request.ai_parse_retry_after").
+			Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
+			Joins("JOIN group_join_policies AS policy ON policy.group_id = request.group_id AND policy.ai_retry_enabled = TRUE").
+			Where("request.ai_parse_status = ? AND request.ai_parse_retries < policy.ai_retry_max_attempts AND (request.ai_parse_retry_after IS NULL OR request.ai_parse_retry_after <= ?)",
+				grouprequest.AIParseFailed, at.UTC()).
+			Where("request.status = ? AND request.observed_status = ? AND request.decision_status = ? AND request.sub_type = ?",
+				grouprequest.StatusPending, joinrequests.ObservedPending, joinrequests.DecisionPending, joinrequests.SubTypeAdd).
+			Order("request.ai_parse_retry_after ASC").Order("request.id ASC").Limit(limit).
+			Scan(&rows).Error; err != nil {
+			return err
+		}
+		for _, row := range rows {
+			update := tx.Model(&GroupJoinRequest{}).Where("id = ? AND ai_parse_status = ?", row.ID, grouprequest.AIParseFailed)
+			if row.AIParseRetryAfter == nil {
+				update = update.Where("ai_parse_retry_after IS NULL")
+			} else {
+				update = update.Where("ai_parse_retry_after = ?", *row.AIParseRetryAfter)
+			}
+			result := update.Updates(map[string]any{
+				"ai_parse_status":      grouprequest.AIParsePending,
+				"ai_parse_attempts":    0,
+				"ai_parse_retries":     gorm.Expr("ai_parse_retries + 1"),
+				"ai_parse_retry_after": nil,
+				"ai_error_code":        nil,
+			})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected == 1 {
+				flags = append(flags, row.Flag)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return flags, nil
 }
 
 func groupJoinRequestToModel(record grouprequest.Record) GroupJoinRequest {
@@ -276,6 +332,7 @@ func groupJoinRequestToModel(record grouprequest.Record) GroupJoinRequest {
 		SystemRawJSON:   record.SystemRawJSON,
 		AIParseStatus:   record.AIParseStatus,
 		AIParseAttempts: record.AIParseAttempts,
+		AIParseRetries:  record.AIParseRetries,
 		RequestedAt:     record.RequestedAt,
 		ProcessedAt:     record.ProcessedAt,
 		FirstSeenAt:     record.FirstSeenAt,
@@ -309,6 +366,7 @@ func groupJoinRequestFromModel(model GroupJoinRequest) grouprequest.Record {
 		SystemRawJSON:   model.SystemRawJSON,
 		AIParseStatus:   model.AIParseStatus,
 		AIParseAttempts: model.AIParseAttempts,
+		AIParseRetries:  model.AIParseRetries,
 		RequestedAt:     model.RequestedAt,
 		ProcessedAt:     model.ProcessedAt,
 		FirstSeenAt:     model.FirstSeenAt,

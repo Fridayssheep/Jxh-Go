@@ -70,12 +70,14 @@ type managedGroupManagerRow struct {
 func (managedGroupManagerRow) TableName() string { return "managed_groups" }
 
 type joinPolicyManagerRow struct {
-	GroupID        int64  `gorm:"column:group_id;primaryKey"`
-	Enabled        bool   `gorm:"column:enabled"`
-	Mode           string `gorm:"column:mode"`
-	RequiredFields []byte `gorm:"column:required_fields"`
-	AutoReject     bool   `gorm:"column:auto_reject"`
-	Revision       uint64 `gorm:"column:revision"`
+	GroupID            int64  `gorm:"column:group_id;primaryKey"`
+	Enabled            bool   `gorm:"column:enabled"`
+	Mode               string `gorm:"column:mode"`
+	RequiredFields     []byte `gorm:"column:required_fields"`
+	AutoReject         bool   `gorm:"column:auto_reject"`
+	AIRetryEnabled     bool   `gorm:"column:ai_retry_enabled"`
+	AIRetryMaxAttempts uint64 `gorm:"column:ai_retry_max_attempts"`
+	Revision           uint64 `gorm:"column:revision"`
 	ManagerUpdatedByColumns
 	CreatedAt time.Time `gorm:"column:created_at"`
 	UpdatedAt time.Time `gorm:"column:updated_at"`
@@ -96,6 +98,7 @@ type joinRequestManagerRow struct {
 	SubType            string     `gorm:"column:sub_type"`
 	Comment            *string    `gorm:"column:comment"`
 	Source             string     `gorm:"column:source"`
+	Status             string     `gorm:"column:status"`
 	AIParseStatus      string     `gorm:"column:ai_parse_status"`
 	AIErrorCode        *string    `gorm:"column:ai_error_code"`
 	ValidationSnapshot []byte     `gorm:"column:validation_snapshot"`
@@ -110,6 +113,12 @@ type joinRequestManagerRow struct {
 	RequestedAt        *time.Time `gorm:"column:requested_at"`
 	FirstSeenAt        *time.Time `gorm:"column:first_seen_at"`
 	LastSeenAt         *time.Time `gorm:"column:last_seen_at"`
+
+	AIParseRetries       uint       `gorm:"column:ai_parse_retries"`
+	AIParseRetryAfter    *time.Time `gorm:"column:ai_parse_retry_after"`
+	AutoReviewRetries    uint       `gorm:"column:auto_review_retries"`
+	AutoReviewRetryAfter *time.Time `gorm:"column:auto_review_retry_after"`
+	AutoReviewPaused     bool       `gorm:"column:auto_review_paused"`
 }
 
 type joinDecisionManagerRow struct {
@@ -533,10 +542,12 @@ func selectJoinRequestManager(db *gorm.DB) *gorm.DB {
 	return db.Table("group_join_requests AS request").
 		Select(`request.id AS internal_id, request.flag, request.group_id, COALESCE(managed.name, '') AS group_name,
 request.user_id, request.applicant_nickname, request.student_id, request.student_name, request.major,
-request.sub_type, request.comment, request.source, request.ai_parse_status, request.ai_error_code,
+request.sub_type, request.comment, request.source, request.status, request.ai_parse_status, request.ai_error_code,
 request.validation_snapshot, request.automatic_review, request.ai_parsed_at, request.observed_status, request.decision_status,
 request.decision_source, request.revision, request.last_decision_id, request.processing_expires_at,
-request.requested_at, request.first_seen_at, request.last_seen_at`).
+request.requested_at, request.first_seen_at, request.last_seen_at,
+request.ai_parse_retries, request.ai_parse_retry_after, request.auto_review_retries,
+request.auto_review_retry_after, request.auto_review_paused`).
 		Joins("LEFT JOIN managed_groups AS managed ON managed.group_id = request.group_id")
 }
 
@@ -606,6 +617,13 @@ func joinRequestFromManagerRow(row joinRequestManagerRow) (joinrequests.Request,
 			CompletedAt: utcTimePointer(row.AIParsedAt),
 		}, AutomaticReview: automaticReview, RequestedAt: requestedAt, Version: row.Revision, LastDecisionID: row.LastDecisionID,
 		Comment: row.Comment, FirstObservedAt: firstSeenAt, LastObservedAt: lastSeenAt,
+		Retry: joinrequests.RetryState{
+			AIParseRetries:    uint64(row.AIParseRetries),
+			AIParseRetryAfter: utcTimePointer(row.AIParseRetryAfter),
+			ReviewRetries:     uint64(row.AutoReviewRetries),
+			ReviewRetryAfter:  utcTimePointer(row.AutoReviewRetryAfter),
+			ReviewPaused:      row.AutoReviewPaused,
+		},
 	}, nil
 }
 
@@ -672,8 +690,9 @@ func policyFromManagerRow(row joinPolicyManagerRow) (joinrequests.Policy, error)
 	actor := updatedByActor(row.ManagerUpdatedByColumns)
 	return joinrequests.Policy{
 		GroupID: strconv.FormatInt(row.GroupID, 10), Enabled: row.Enabled, Mode: row.Mode,
-		RequiredFields: required, AutoReject: row.AutoReject, Version: row.Revision,
-		UpdatedAt: row.UpdatedAt.UTC(), UpdatedBy: &actor,
+		RequiredFields: required, AutoReject: row.AutoReject,
+		AIRetryEnabled: row.AIRetryEnabled, AIRetryMaxAttempts: row.AIRetryMaxAttempts,
+		Version: row.Revision, UpdatedAt: row.UpdatedAt.UTC(), UpdatedBy: &actor,
 	}, nil
 }
 
@@ -692,13 +711,22 @@ func (s *Store) UpdatePolicy(ctx context.Context, mutation joinrequests.PolicyMu
 		}
 		nextEnabled := before.Enabled
 		nextAutoReject := before.AutoReject
+		nextRetryEnabled := before.AIRetryEnabled
+		nextRetryMax := before.AIRetryMaxAttempts
 		if mutation.Patch.Enabled.Set {
 			nextEnabled = mutation.Patch.Enabled.Value
 		}
 		if mutation.Patch.AutoReject.Set {
 			nextAutoReject = mutation.Patch.AutoReject.Value
 		}
-		if nextEnabled == before.Enabled && nextAutoReject == before.AutoReject {
+		if mutation.Patch.AIRetryEnabled.Set {
+			nextRetryEnabled = mutation.Patch.AIRetryEnabled.Value
+		}
+		if mutation.Patch.AIRetryMaxAttempts.Set {
+			nextRetryMax = mutation.Patch.AIRetryMaxAttempts.Value
+		}
+		if nextEnabled == before.Enabled && nextAutoReject == before.AutoReject &&
+			nextRetryEnabled == before.AIRetryEnabled && nextRetryMax == before.AIRetryMaxAttempts {
 			converted, err := policyFromManagerRow(before)
 			if err != nil {
 				return err
@@ -707,12 +735,22 @@ func (s *Store) UpdatePolicy(ctx context.Context, mutation joinrequests.PolicyMu
 			return nil
 		}
 		actor := auditActorUpdatedBy(mutation.Context.Actor)
+		occurredAt := mutation.Context.OccurredAt.UTC()
 		updates := map[string]any{
-			"revision":        gorm.Expr("revision + 1"),
-			"updated_by_type": actor.Type, "updated_by_user_id": actor.UserID,
-			"updated_by_qq_user_id": actor.QQUserID, "updated_by_display_name": actor.DisplayName,
-			"updated_by_role": actor.Role, "updated_at": mutation.Context.OccurredAt.UTC(),
-			"enabled": nextEnabled, "auto_reject": nextAutoReject,
+			"revision": gorm.Expr("revision + 1"),
+			"enabled":  nextEnabled, "auto_reject": nextAutoReject,
+			"ai_retry_enabled": nextRetryEnabled, "ai_retry_max_attempts": nextRetryMax,
+		}
+		if nextEnabled != before.Enabled || nextAutoReject != before.AutoReject {
+			// The approval cutoff (updated_at) and its actor only move when approval
+			// behavior changes; retry configuration must not exclude already-pending
+			// requests from retry or make the timestamp disagree with updated_by.
+			updates["updated_by_type"] = actor.Type
+			updates["updated_by_user_id"] = actor.UserID
+			updates["updated_by_qq_user_id"] = actor.QQUserID
+			updates["updated_by_display_name"] = actor.DisplayName
+			updates["updated_by_role"] = actor.Role
+			updates["updated_at"] = occurredAt
 		}
 		updated := tx.Model(&joinPolicyManagerRow{}).
 			Where("group_id = ? AND revision = ?", mutation.GroupID, mutation.ExpectedRevision).Updates(updates)
@@ -721,6 +759,12 @@ func (s *Store) UpdatePolicy(ctx context.Context, mutation joinrequests.PolicyMu
 		}
 		if updated.RowsAffected != 1 {
 			return joinrequests.ErrConflict
+		}
+		if err := applyJoinPolicyRetryChange(
+			tx, before.GroupID, before.AIRetryEnabled, nextRetryEnabled,
+			before.AIRetryMaxAttempts, nextRetryMax, occurredAt,
+		); err != nil {
+			return err
 		}
 		var after joinPolicyManagerRow
 		if err := tx.Where("group_id = ?", mutation.GroupID).First(&after).Error; err != nil {
@@ -735,13 +779,66 @@ func (s *Store) UpdatePolicy(ctx context.Context, mutation joinrequests.PolicyMu
 			Actor: domainDecisionActor(mutation.Context.Actor), OccurredAt: mutation.Context.OccurredAt,
 			Request: mutation.Context.Request, Source: sourceForManagerActor(mutation.Context.Actor.Type),
 			Action: "join_policy.update", TargetType: "group_join_policy", TargetID: mutation.GroupID,
-			Before: map[string]any{"enabled": before.Enabled, "auto_reject": before.AutoReject, "revision": before.Revision},
+			Before: map[string]any{
+				"enabled": before.Enabled, "auto_reject": before.AutoReject,
+				"ai_retry_enabled": before.AIRetryEnabled, "ai_retry_max_attempts": before.AIRetryMaxAttempts,
+				"revision": before.Revision,
+			},
 			After: map[string]any{
-				"enabled": after.Enabled, "auto_reject": after.AutoReject, "revision": after.Revision,
+				"enabled": after.Enabled, "auto_reject": after.AutoReject,
+				"ai_retry_enabled": after.AIRetryEnabled, "ai_retry_max_attempts": after.AIRetryMaxAttempts,
+				"revision": after.Revision,
 			}, Metadata: map[string]any{},
 		})
 	})
 	return result, err
+}
+
+func applyJoinPolicyRetryChange(
+	tx *gorm.DB, groupID int64, beforeEnabled, retryEnabled bool, beforeMax, retryMax uint64, at time.Time,
+) error {
+	base := func() *gorm.DB {
+		return tx.Model(&GroupJoinRequest{}).Where(
+			"group_id = ? AND status = ? AND decision_status = ?",
+			groupID, grouprequest.StatusPending, joinrequests.DecisionPending,
+		)
+	}
+	switch {
+	case retryEnabled && !beforeEnabled:
+		// Turning the switch on grants every pending request a fresh retry budget
+		// and makes suspended work due immediately.
+		if err := base().Updates(map[string]any{
+			"auto_review_retries": 0, "auto_review_retry_after": nil, "auto_review_paused": false,
+			"ai_parse_retries": 0,
+		}).Error; err != nil {
+			return err
+		}
+		return base().Where("ai_parse_status = ?", grouprequest.AIParseFailed).
+			Update("ai_parse_retry_after", at).Error
+	case retryEnabled && retryMax > beforeMax:
+		if err := base().Where("auto_review_paused = TRUE AND auto_review_retries < ?", retryMax).
+			Updates(map[string]any{"auto_review_paused": false, "auto_review_retry_after": at}).Error; err != nil {
+			return err
+		}
+		return base().Where("ai_parse_status = ? AND ai_parse_retries >= ? AND ai_parse_retries < ?",
+			grouprequest.AIParseFailed, beforeMax, retryMax).
+			Update("ai_parse_retry_after", at).Error
+	case retryEnabled && retryMax < beforeMax:
+		if err := base().Where("auto_review_retries >= ?", retryMax).
+			Updates(map[string]any{"auto_review_paused": true, "auto_review_retry_after": nil}).Error; err != nil {
+			return err
+		}
+		return base().Where("ai_parse_status = ? AND ai_parse_retries >= ?", grouprequest.AIParseFailed, retryMax).
+			Update("ai_parse_retry_after", nil).Error
+	case !retryEnabled && beforeEnabled:
+		if err := base().Where("auto_review_retries > 0").
+			Updates(map[string]any{"auto_review_paused": true, "auto_review_retry_after": nil}).Error; err != nil {
+			return err
+		}
+		return base().Where("ai_parse_status = ?", grouprequest.AIParseFailed).
+			Update("ai_parse_retry_after", nil).Error
+	}
+	return nil
 }
 
 func sourceForManagerActor(actorType audit.ActorType) audit.Source {
@@ -752,6 +849,188 @@ func sourceForManagerActor(actorType audit.ActorType) audit.Source {
 		return audit.SourceQQ
 	}
 	return audit.SourceWeb
+}
+
+func (s *Store) RecordAutomaticReviewFailure(ctx context.Context, mutation joinrequests.ReviewFailureMutation) (joinrequests.Request, error) {
+	var result joinrequests.Request
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var row joinRequestManagerRow
+		err := selectJoinRequestManager(tx.Clauses(clause.Locking{Strength: "UPDATE"})).
+			Where("request.flag = ?", mutation.RequestID).Take(&row).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return joinrequests.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if row.Revision != mutation.ExpectedVersion || row.DecisionStatus != string(joinrequests.DecisionPending) ||
+			row.ObservedStatus != string(joinrequests.ObservedPending) || row.Status != grouprequest.StatusPending {
+			return joinrequests.ErrConflict
+		}
+		reviewJSON, err := opsMarshalJSON(mutation.Review)
+		if err != nil {
+			return err
+		}
+		retries := uint64(row.AutoReviewRetries)
+		var retryAfter *time.Time
+		paused := true
+		if mutation.RetryEnabled && retries < mutation.MaxRetries {
+			retries++
+			next := mutation.Context.OccurredAt.UTC().Add(joinrequests.AutomaticRetryBackoff(retries))
+			retryAfter = &next
+			paused = false
+		}
+		update := tx.Model(&GroupJoinRequest{}).
+			Where("id = ? AND revision = ? AND decision_status = ?", row.InternalID, mutation.ExpectedVersion, joinrequests.DecisionPending).
+			Updates(map[string]any{
+				"automatic_review":        reviewJSON,
+				"auto_review_retries":     retries,
+				"auto_review_retry_after": retryAfter,
+				"auto_review_paused":      paused,
+				"revision":                gorm.Expr("revision + 1"),
+			})
+		if update.Error != nil {
+			return update.Error
+		}
+		if update.RowsAffected != 1 {
+			return joinrequests.ErrConflict
+		}
+		row, err = loadJoinRequestManagerRow(tx, mutation.RequestID)
+		if err != nil {
+			return err
+		}
+		result, err = joinRequestFromManagerRow(row)
+		return err
+	})
+	return result, err
+}
+
+func (s *Store) RetryRequest(ctx context.Context, mutation joinrequests.RetryMutation) (joinrequests.Request, error) {
+	var result joinrequests.Request
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		actorID := ""
+		if mutation.Context.Actor.UserID != nil {
+			actorID = *mutation.Context.Actor.UserID
+		}
+		var row joinRequestManagerRow
+		rowErr := selectJoinRequestManager(tx.Clauses(clause.Locking{Strength: "UPDATE"})).
+			Where("request.flag = ?", mutation.RequestID).Take(&row).Error
+		if rowErr != nil && !errors.Is(rowErr, gorm.ErrRecordNotFound) {
+			return rowErr
+		}
+		// Replay a previously completed retry for the same actor, key, and request
+		// before touching state. Retries are version guarded, so a lost response
+		// would otherwise surface as a conflict instead of the original result. The
+		// request lock serializes duplicate submissions, so this read sees the
+		// operation committed by the first attempt.
+		if actorID != "" && mutation.IdempotencyKey != "" {
+			var replay joinRequestRetryOperationRow
+			replayErr := tx.Where("actor_id = ? AND idempotency_key = ? AND request_id = ?",
+				actorID, mutation.IdempotencyKey, mutation.RequestID).Take(&replay).Error
+			switch {
+			case replayErr == nil:
+				if err := opsUnmarshalJSON(replay.ResultJSON, &result); err != nil {
+					return err
+				}
+				if result.ID == mutation.RequestID && result.Version == mutation.ExpectedVersion+1 {
+					return nil
+				}
+				result = joinrequests.Request{}
+			case !errors.Is(replayErr, gorm.ErrRecordNotFound):
+				return replayErr
+			}
+		}
+		if errors.Is(rowErr, gorm.ErrRecordNotFound) {
+			return joinrequests.ErrNotFound
+		}
+		if mutation.GroupID != "" && (row.GroupID == nil || strconv.FormatInt(*row.GroupID, 10) != mutation.GroupID) {
+			return joinrequests.ErrConflict
+		}
+		if row.Revision != mutation.ExpectedVersion {
+			return joinrequests.ErrConflict
+		}
+		if row.DecisionStatus != string(joinrequests.DecisionPending) ||
+			row.ObservedStatus != string(joinrequests.ObservedPending) ||
+			row.Status != grouprequest.StatusPending || row.SubType != string(joinrequests.SubTypeAdd) {
+			return joinrequests.ErrNotRetryable
+		}
+		retryable := row.AIParseStatus == string(joinrequests.AIParseFailed) || row.AutoReviewPaused ||
+			row.AutoReviewRetries > 0 || row.AutoReviewRetryAfter != nil
+		if !retryable {
+			return joinrequests.ErrNotRetryable
+		}
+		update := tx.Exec(`UPDATE group_join_requests
+SET ai_parse_attempts = IF(ai_parse_status = ?, 0, ai_parse_attempts),
+    ai_parse_retries = 0,
+    ai_parse_retry_after = NULL,
+    ai_error_code = IF(ai_parse_status = ?, NULL, ai_error_code),
+    auto_review_retries = 0,
+    auto_review_retry_after = NULL,
+    auto_review_paused = FALSE,
+    revision = revision + 1,
+    ai_parse_status = IF(ai_parse_status = ?, ?, ai_parse_status)
+WHERE id = ? AND revision = ? AND status = ? AND observed_status = ? AND decision_status = ?`,
+			string(joinrequests.AIParseFailed), string(joinrequests.AIParseFailed),
+			string(joinrequests.AIParseFailed), string(joinrequests.AIParsePending),
+			row.InternalID, mutation.ExpectedVersion, grouprequest.StatusPending,
+			joinrequests.ObservedPending, joinrequests.DecisionPending,
+		)
+		if update.Error != nil {
+			return update.Error
+		}
+		if update.RowsAffected != 1 {
+			return joinrequests.ErrConflict
+		}
+		if err := writeManagerAudit(tx, managerAuditWrite{
+			Actor: domainDecisionActor(mutation.Context.Actor), OccurredAt: mutation.Context.OccurredAt,
+			Request: mutation.Context.Request, Source: sourceForManagerActor(mutation.Context.Actor.Type),
+			Action: "join_request.retry", TargetType: "group_join_request", TargetID: mutation.RequestID,
+			Before: map[string]any{
+				"revision": row.Revision, "ai_parse_status": row.AIParseStatus,
+				"ai_parse_retries": row.AIParseRetries, "auto_review_retries": row.AutoReviewRetries,
+				"auto_review_paused": row.AutoReviewPaused,
+			},
+			After: map[string]any{
+				"revision": row.Revision + 1, "ai_parse_retries": 0,
+				"auto_review_retries": 0, "auto_review_paused": false,
+			},
+			Metadata: map[string]any{"group_id": mutation.GroupID, "idempotency_key": mutation.IdempotencyKey},
+		}); err != nil {
+			return err
+		}
+		row, loadErr := loadJoinRequestManagerRow(tx, mutation.RequestID)
+		if loadErr != nil {
+			return loadErr
+		}
+		result, loadErr = joinRequestFromManagerRow(row)
+		if loadErr != nil {
+			return loadErr
+		}
+		if actorID != "" && mutation.IdempotencyKey != "" {
+			payload, marshalErr := opsMarshalJSON(result)
+			if marshalErr != nil {
+				return marshalErr
+			}
+			createErr := tx.Create(&joinRequestRetryOperationRow{
+				ActorID: actorID, IdempotencyKey: mutation.IdempotencyKey,
+				RequestID: mutation.RequestID, ResultJSON: payload,
+				CreatedAt: mutation.Context.OccurredAt.UTC(),
+			}).Error
+			if createErr != nil {
+				if isManagerDuplicateKey(createErr) {
+					var replay joinRequestRetryOperationRow
+					if replayErr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+						Where("actor_id = ? AND idempotency_key = ? AND request_id = ?",
+							actorID, mutation.IdempotencyKey, mutation.RequestID).Take(&replay).Error; replayErr == nil {
+						return opsUnmarshalJSON(replay.ResultJSON, &result)
+					}
+				}
+				return createErr
+			}
+		}
+		return nil
+	})
+	return result, err
 }
 
 func (s *Store) ListRequests(ctx context.Context, query joinrequests.ListQuery) (joinrequests.Page[joinrequests.Request], error) {
@@ -1002,6 +1281,8 @@ func (s *Store) BeginDecisions(ctx context.Context, mutation joinrequests.BeginM
 					"revision": gorm.Expr("revision + 1"), "last_decision_id": decisionID,
 					"processing_expires_at": mutation.ProcessingExpiresAt.UTC(),
 					"automatic_review":      reviewJSON,
+					// A started decision consumes any scheduled review retry.
+					"auto_review_retry_after": nil,
 				})
 			if update.Error != nil {
 				return update.Error
@@ -1280,7 +1561,7 @@ func loadCompletedJoinDecisionResult(_ *gorm.DB, requestRow joinRequestManagerRo
 	return nil
 }
 
-func (s *Store) ListAutoCandidates(ctx context.Context, limit int) ([]joinrequests.AutoCandidate, error) {
+func (s *Store) ListAutoCandidates(ctx context.Context, at time.Time, limit int) ([]joinrequests.AutoCandidate, error) {
 	var rows []struct {
 		Request              joinRequestManagerRow `gorm:"embedded"`
 		PolicyGroupID        int64                 `gorm:"column:policy_group_id"`
@@ -1288,6 +1569,8 @@ func (s *Store) ListAutoCandidates(ctx context.Context, limit int) ([]joinreques
 		PolicyMode           string                `gorm:"column:policy_mode"`
 		PolicyRequiredFields []byte                `gorm:"column:policy_required_fields"`
 		PolicyAutoReject     bool                  `gorm:"column:policy_auto_reject"`
+		PolicyAIRetryEnabled bool                  `gorm:"column:policy_ai_retry_enabled"`
+		PolicyAIRetryMax     uint64                `gorm:"column:policy_ai_retry_max_attempts"`
 		PolicyRevision       uint64                `gorm:"column:policy_revision"`
 		PolicyUpdatedAt      time.Time             `gorm:"column:policy_updated_at"`
 		PolicyUpdatedType    string                `gorm:"column:policy_updated_type"`
@@ -1302,8 +1585,11 @@ request.student_id, request.student_name, request.major, request.sub_type, reque
 request.ai_parse_status, request.ai_error_code, request.validation_snapshot, request.automatic_review, request.ai_parsed_at,
 request.observed_status, request.decision_status, request.decision_source, request.revision,
 request.last_decision_id, request.processing_expires_at, request.requested_at, request.first_seen_at, request.last_seen_at,
+request.ai_parse_retries, request.ai_parse_retry_after, request.auto_review_retries,
+request.auto_review_retry_after, request.auto_review_paused,
 policy.group_id AS policy_group_id, policy.enabled AS policy_enabled, policy.mode AS policy_mode, policy.required_fields AS policy_required_fields,
-policy.auto_reject AS policy_auto_reject, policy.revision AS policy_revision, policy.updated_at AS policy_updated_at,
+policy.auto_reject AS policy_auto_reject, policy.ai_retry_enabled AS policy_ai_retry_enabled,
+policy.ai_retry_max_attempts AS policy_ai_retry_max_attempts, policy.revision AS policy_revision, policy.updated_at AS policy_updated_at,
 policy.updated_by_type AS policy_updated_type, policy.updated_by_user_id AS policy_updated_user_id,
 policy.updated_by_qq_user_id AS policy_updated_qq_id, policy.updated_by_display_name AS policy_updated_display,
 policy.updated_by_role AS policy_updated_role`).
@@ -1311,6 +1597,8 @@ policy.updated_by_role AS policy_updated_role`).
 		Joins("LEFT JOIN managed_groups AS managed ON managed.group_id = request.group_id").
 		Where("request.status = ? AND request.observed_status = ? AND request.decision_status = ? AND request.sub_type = ? AND request.ai_parse_status = ?",
 			grouprequest.StatusPending, joinrequests.ObservedPending, joinrequests.DecisionPending, joinrequests.SubTypeAdd, joinrequests.AIParseSucceeded).
+		Where("request.auto_review_paused = FALSE AND (request.auto_review_retry_after IS NULL OR request.auto_review_retry_after <= ?)", at.UTC()).
+		Where("(request.auto_review_retries = 0 OR policy.ai_retry_enabled = TRUE)").
 		Where("COALESCE(request.first_seen_at, request.requested_at) >= policy.updated_at").
 		Where("COALESCE(request.first_seen_at, request.requested_at) >= (SELECT activated_at FROM join_approval_rule_state WHERE rule_version = ? AND status = ? AND activated_at IS NOT NULL)",
 			joinrequests.AutoApprovalRuleVersion, joinrequests.RuleStateReady).
@@ -1329,6 +1617,7 @@ policy.updated_by_role AS policy_updated_role`).
 		policy, err := policyFromManagerRow(joinPolicyManagerRow{
 			GroupID: row.PolicyGroupID, Enabled: row.PolicyEnabled, Mode: row.PolicyMode,
 			RequiredFields: row.PolicyRequiredFields, AutoReject: row.PolicyAutoReject,
+			AIRetryEnabled: row.PolicyAIRetryEnabled, AIRetryMaxAttempts: row.PolicyAIRetryMax,
 			Revision: row.PolicyRevision, UpdatedAt: row.PolicyUpdatedAt,
 			ManagerUpdatedByColumns: ManagerUpdatedByColumns{
 				Type: row.PolicyUpdatedType, UserID: row.PolicyUpdatedUserID, QQUserID: row.PolicyUpdatedQQID,

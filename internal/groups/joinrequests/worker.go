@@ -39,7 +39,7 @@ func (s *Service) ProcessAutoApprovals(ctx context.Context) error {
 	if !s.approver.JoinRequestDecisionAvailable() {
 		return ErrDependencyUnavailable
 	}
-	candidates, err := s.store.ListAutoCandidates(ctx, defaultAutoApprovalBatch)
+	candidates, err := s.store.ListAutoCandidates(ctx, s.now().UTC(), defaultAutoApprovalBatch)
 	if err != nil {
 		return fmt.Errorf("list automatic join approval candidates: %w", err)
 	}
@@ -51,6 +51,7 @@ func (s *Service) ProcessAutoApprovals(ctx context.Context) error {
 		request := s.normalizeRequest(candidate.Request)
 		action, review, eligible, reviewErr := s.automaticDecision(ctx, request, candidate.Policy)
 		if reviewErr != nil {
+			s.recordReviewFailure(ctx, request, candidate.Policy, review, &processErrors)
 			processErrors = append(processErrors, reviewErr)
 			continue
 		}
@@ -123,6 +124,28 @@ func (s *Service) ProcessAutoApprovals(ctx context.Context) error {
 		}
 	}
 	return errors.Join(processErrors...)
+}
+
+func (s *Service) recordReviewFailure(ctx context.Context, request Request, policy Policy, review AutomaticReview, processErrors *[]error) {
+	saved, err := s.store.RecordAutomaticReviewFailure(ctx, ReviewFailureMutation{
+		Context: MutationContext{
+			Actor:   audit.Actor{Type: audit.ActorSystem, DisplayName: "automatic_join_approval"},
+			Request: auth.MutationContext{RequestID: request.ID}, OccurredAt: s.now().UTC(),
+		},
+		RequestID: request.ID, ExpectedVersion: request.Version, Review: review,
+		RetryEnabled: policy.AIRetryEnabled, MaxRetries: policy.AIRetryMaxAttempts,
+	})
+	if err != nil {
+		if !errors.Is(err, ErrConflict) && !errors.Is(err, ErrNotFound) {
+			*processErrors = append(*processErrors, fmt.Errorf("record automatic review retry state: %w", err))
+		}
+		return
+	}
+	reason := "join_request_auto_review_retry_scheduled"
+	if saved.Retry.ReviewPaused {
+		reason = "join_request_auto_review_paused"
+	}
+	s.publish(saved.ID, saved.Version, reason)
 }
 
 func (s *Service) RecoverInterrupted(ctx context.Context) error {
@@ -270,6 +293,30 @@ func (s *Service) automaticDecision(ctx context.Context, request Request, policy
 	reason := fmt.Sprintf("%s（明确冲突 %d/%d 条，未超过半数。）", judgement.Reason, judgement.ConflictingSamples, evidence.TotalSamples)
 	review.Outcome, review.ReasonCode, review.Reason = ReviewPassed, "automatic_review_passed", reason
 	return ActionApprove, review, policy.Enabled, nil
+}
+
+const (
+	automaticRetryBaseDelay = 5 * time.Minute
+	automaticRetryMaxDelay  = 6 * time.Hour
+)
+
+// AutomaticRetryBackoff returns the delay before the Nth automatic retry
+// (1-based). The delay doubles from five minutes and caps at six hours.
+func AutomaticRetryBackoff(retry uint64) time.Duration {
+	if retry < 1 {
+		retry = 1
+	}
+	delay := automaticRetryBaseDelay
+	for index := uint64(1); index < retry; index++ {
+		if delay >= automaticRetryMaxDelay {
+			return automaticRetryMaxDelay
+		}
+		delay *= 2
+	}
+	if delay > automaticRetryMaxDelay {
+		return automaticRetryMaxDelay
+	}
+	return delay
 }
 
 func hasRejectableMajorityConflict(totalSamples, conflictingSamples uint64) bool {

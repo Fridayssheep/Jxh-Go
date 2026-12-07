@@ -20,6 +20,7 @@ type PluginOperations interface {
 	ListGroupPlugins(context.Context, auth.Principal, string) ([]plugin.GroupPluginState, error)
 	SetGlobal(context.Context, auth.Principal, string, uint64, bool, auth.MutationContext) (plugin.Setting, error)
 	SetGroup(context.Context, auth.Principal, string, string, uint64, bool, auth.MutationContext) (plugin.Setting, error)
+	GetGroupPlugin(context.Context, auth.Principal, string, string) (plugin.GroupPluginState, error)
 }
 
 type PluginHandlers struct {
@@ -262,7 +263,9 @@ func (h *PluginHandlers) updateGlobal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setRevisionETag(w, setting.Revision)
-	writeJSON(w, http.StatusOK, pluginSettingDTO{Enabled: setting.Enabled, Revision: setting.Revision, UpdatedAt: &setting.UpdatedAt})
+	writeJSON(w, http.StatusOK, pluginSettingDTO{
+		Enabled: setting.Enabled, Revision: setting.Revision, UpdatedAt: &setting.UpdatedAt, Source: plugin.ScopeGlobal,
+	})
 }
 
 func (h *PluginHandlers) updateGroup(w http.ResponseWriter, r *http.Request) {
@@ -292,10 +295,20 @@ func (h *PluginHandlers) updateGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setRevisionETag(w, setting.Revision)
-	writeJSON(w, http.StatusOK, pluginGroupDTO{
-		GroupID: groupID, Enabled: setting.Enabled, Source: plugin.ScopeGroup,
-		Revision: setting.Revision,
-	})
+	identity, _ = AuthFromContext(r.Context())
+	state, err := h.service.GetGroupPlugin(r.Context(), principalFromAuth(identity), pluginID, groupID)
+	if err != nil {
+		h.writeServiceError(w, r, err)
+		return
+	}
+	dto := pluginGroupDTO{
+		GroupID: groupID, Name: state.Group.Name, BotRole: state.Group.BotRole,
+		Enabled: state.Enabled, Source: state.Source,
+	}
+	if state.Setting != nil {
+		dto.Revision = state.Setting.Revision
+	}
+	writeJSON(w, http.StatusOK, dto)
 }
 
 func (h *PluginHandlers) mapPlugin(view plugin.PluginView) pluginDTO {

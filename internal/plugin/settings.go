@@ -388,6 +388,36 @@ func (s *Service) ListGroups(ctx context.Context, principal auth.Principal, plug
 	return result, nil
 }
 
+func (s *Service) GetGroupPlugin(ctx context.Context, principal auth.Principal, pluginID, groupID string) (GroupPluginState, error) {
+	if !principal.Has(auth.PermissionSettingsRead) {
+		return GroupPluginState{}, ErrForbidden
+	}
+	manifest, ok := s.catalog.Get(pluginID)
+	if !ok {
+		return GroupPluginState{}, ErrNotFound
+	}
+	group, found, err := s.groups.GetPluginGroup(ctx, groupID)
+	if err != nil {
+		return GroupPluginState{}, fmt.Errorf("get group: %w", err)
+	}
+	if !found {
+		return GroupPluginState{}, ErrGroupMissing
+	}
+	groupIDValue, err := strconv.ParseInt(group.ID, 10, 64)
+	if err != nil || groupIDValue <= 0 {
+		return GroupPluginState{}, ErrInvalidInput
+	}
+	settings, err := s.store.ListPluginSettings(ctx, pluginID)
+	if err != nil {
+		return GroupPluginState{}, fmt.Errorf("load plugin settings: %w", err)
+	}
+	global, groupSettings := splitPluginSettings(settings)
+	state := resolveGroupState(manifest, group, groupIDValue, global, groupSettings)
+	return GroupPluginState{
+		Group: group, Plugin: manifest, Enabled: state.Enabled, Source: state.Source, Setting: state.Setting,
+	}, nil
+}
+
 func (s *Service) ListGroupPlugins(ctx context.Context, principal auth.Principal, groupID string) ([]GroupPluginState, error) {
 	if !principal.Has(auth.PermissionSettingsRead) {
 		return nil, ErrForbidden

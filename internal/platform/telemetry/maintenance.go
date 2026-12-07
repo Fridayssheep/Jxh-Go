@@ -11,6 +11,7 @@ import (
 type MaintenanceStore interface {
 	AggregateTelemetryDaily(ctx context.Context, completedBefore time.Time, timezone string) error
 	PurgeTelemetryEvents(ctx context.Context, occurredBefore time.Time) (int64, error)
+	PurgeJoinRequestRetryOperations(ctx context.Context, createdBefore time.Time) (int64, error)
 }
 
 type MaintenanceOptions struct {
@@ -77,6 +78,13 @@ func (m *Maintenance) runOnce(ctx context.Context) {
 		m.logger.Printf(
 			"telemetry retention purge failed occurred_before=%s retention_days=%d: %v",
 			retentionCutoff.Format(time.RFC3339), m.retentionDays, err,
+		)
+	}
+	retryCutoff := now.AddDate(0, 0, -7).UTC()
+	if _, err := m.store.PurgeJoinRequestRetryOperations(ctx, retryCutoff); err != nil {
+		m.logger.Printf(
+			"join retry operation purge failed created_before=%s: %v",
+			retryCutoff.Format(time.RFC3339), err,
 		)
 	}
 }

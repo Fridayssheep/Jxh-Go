@@ -935,6 +935,25 @@ func (s *Store) RecordAutomaticReviewFailure(ctx context.Context, mutation joinr
 	return result, err
 }
 
+func replayJoinRequestRetry(tx *gorm.DB, operation joinRequestRetryOperationRow, mutation joinrequests.RetryMutation) (joinrequests.Request, bool, error) {
+	var replay joinRequestRetryReplay
+	if err := opsUnmarshalJSON(operation.ResultJSON, &replay); err != nil {
+		return joinrequests.Request{}, false, err
+	}
+	if replay.RequestID != mutation.RequestID || replay.Version != mutation.ExpectedVersion+1 {
+		return joinrequests.Request{}, false, nil
+	}
+	row, err := loadJoinRequestManagerRow(tx, mutation.RequestID)
+	if err != nil {
+		return joinrequests.Request{}, false, err
+	}
+	request, err := joinRequestFromManagerRow(row)
+	if err != nil {
+		return joinrequests.Request{}, false, err
+	}
+	return request, true, nil
+}
+
 func (s *Store) RetryRequest(ctx context.Context, mutation joinrequests.RetryMutation) (joinrequests.Request, error) {
 	var result joinrequests.Request
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -959,13 +978,14 @@ func (s *Store) RetryRequest(ctx context.Context, mutation joinrequests.RetryMut
 				actorID, mutation.IdempotencyKey, mutation.RequestID).Take(&replay).Error
 			switch {
 			case replayErr == nil:
-				if err := opsUnmarshalJSON(replay.ResultJSON, &result); err != nil {
+				replayed, ok, err := replayJoinRequestRetry(tx, replay, mutation)
+				if err != nil {
 					return err
 				}
-				if result.ID == mutation.RequestID && result.Version == mutation.ExpectedVersion+1 {
+				if ok {
+					result = replayed
 					return nil
 				}
-				result = joinrequests.Request{}
 			case !errors.Is(replayErr, gorm.ErrRecordNotFound):
 				return replayErr
 			}
@@ -1040,7 +1060,7 @@ WHERE id = ? AND revision = ? AND status = ? AND observed_status = ? AND decisio
 			return loadErr
 		}
 		if actorID != "" && mutation.IdempotencyKey != "" {
-			payload, marshalErr := opsMarshalJSON(result)
+			payload, marshalErr := opsMarshalJSON(joinRequestRetryReplay{RequestID: result.ID, Version: result.Version})
 			if marshalErr != nil {
 				return marshalErr
 			}
@@ -1055,7 +1075,15 @@ WHERE id = ? AND revision = ? AND status = ? AND observed_status = ? AND decisio
 					if replayErr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 						Where("actor_id = ? AND idempotency_key = ? AND request_id = ?",
 							actorID, mutation.IdempotencyKey, mutation.RequestID).Take(&replay).Error; replayErr == nil {
-						return opsUnmarshalJSON(replay.ResultJSON, &result)
+						replayed, ok, replayParseErr := replayJoinRequestRetry(tx, replay, mutation)
+						if replayParseErr != nil {
+							return replayParseErr
+						}
+						if ok {
+							result = replayed
+							return nil
+						}
+						return joinrequests.ErrConflict
 					}
 				}
 				return createErr
@@ -3817,4 +3845,9 @@ run.started_at, run.completed_at, run.duration_ms, run.error_code`).
 		}
 	}
 	return &scheduledRunExportRows{rows: result}, nil
+}
+
+func (s *Store) PurgeJoinRequestRetryOperations(ctx context.Context, createdBefore time.Time) (int64, error) {
+	result := s.db.WithContext(ctx).Where("created_at < ?", createdBefore.UTC()).Delete(&joinRequestRetryOperationRow{})
+	return result.RowsAffected, result.Error
 }

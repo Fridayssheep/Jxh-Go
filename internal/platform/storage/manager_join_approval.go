@@ -67,6 +67,11 @@ func (joinRequestRetryOperationRow) TableName() string {
 	return "join_request_retry_operations"
 }
 
+type joinRequestRetryReplay struct {
+	RequestID string `json:"request_id"`
+	Version   uint64 `json:"version"`
+}
+
 func (joinMajorCodeSampleRow) TableName() string { return "join_major_code_samples" }
 
 type admissionRosterVersionRow struct {

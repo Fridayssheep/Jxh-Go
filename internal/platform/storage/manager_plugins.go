@@ -3,6 +3,8 @@ package storage
 import (
 	"context"
 	"errors"
+	"strconv"
+	"strings"
 
 	"github.com/zjutjh/jxh-go/internal/management/audit"
 	"github.com/zjutjh/jxh-go/internal/plugin"
@@ -174,4 +176,43 @@ func pluginSettingAuditSnapshot(model PluginSetting, exists bool) map[string]any
 		snapshot["group_id"] = *model.GroupID
 	}
 	return snapshot
+}
+
+func (s *Store) ListPluginGroups(ctx context.Context, query plugin.GroupListQuery) (plugin.GroupPageInfo, error) {
+	limit := query.Limit
+	if limit <= 0 || limit > 500 {
+		limit = 500
+	}
+	dbQuery := s.db.WithContext(ctx).Where("archived_at IS NULL")
+	if term := strings.TrimSpace(query.Query); term != "" {
+		pattern := "%" + escapeManagerCoreLike(term) + "%"
+		dbQuery = dbQuery.Where(`name LIKE ? ESCAPE '\' OR CAST(group_id AS CHAR) LIKE ? ESCAPE '\'`, pattern, pattern)
+	}
+	var models []managerManagedGroup
+	if err := dbQuery.Order("group_id ASC").Limit(limit).Find(&models).Error; err != nil {
+		return plugin.GroupPageInfo{}, err
+	}
+	items := make([]plugin.GroupInfo, 0, len(models))
+	for _, model := range models {
+		items = append(items, plugin.GroupInfo{
+			ID: strconv.FormatInt(model.GroupID, 10), Name: model.Name, BotRole: model.BotRole,
+		})
+	}
+	return plugin.GroupPageInfo{Items: items}, nil
+}
+
+func (s *Store) GetPluginGroup(ctx context.Context, id string) (plugin.GroupInfo, bool, error) {
+	groupID, err := parseManagerGroupID(id)
+	if err != nil {
+		return plugin.GroupInfo{}, false, err
+	}
+	var model managerManagedGroup
+	loadErr := s.db.WithContext(ctx).Where("group_id = ? AND archived_at IS NULL", groupID).Take(&model).Error
+	if errors.Is(loadErr, gorm.ErrRecordNotFound) {
+		return plugin.GroupInfo{}, false, nil
+	}
+	if loadErr != nil {
+		return plugin.GroupInfo{}, false, loadErr
+	}
+	return plugin.GroupInfo{ID: strconv.FormatInt(model.GroupID, 10), Name: model.Name, BotRole: model.BotRole}, true, nil
 }

@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/zjutjh/jxh-go/internal/groups"
 	"github.com/zjutjh/jxh-go/internal/management/auth"
 	"github.com/zjutjh/jxh-go/internal/plugin"
 )
@@ -105,12 +104,12 @@ type pluginListDTO struct {
 }
 
 type pluginGroupDTO struct {
-	GroupID  string      `json:"group_id"`
-	Name     string      `json:"name"`
-	BotRole  groups.Role `json:"bot_role"`
-	Enabled  bool        `json:"enabled"`
-	Source   string      `json:"source"`
-	Revision uint64      `json:"revision"`
+	GroupID  string `json:"group_id"`
+	Name     string `json:"name"`
+	BotRole  string `json:"bot_role"`
+	Enabled  bool   `json:"enabled"`
+	Source   string `json:"source"`
+	Revision uint64 `json:"revision"`
 }
 
 type pluginGroupPageDTO struct {

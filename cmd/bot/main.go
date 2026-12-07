@@ -210,15 +210,23 @@ func buildApplication(
 		return nil, fmt.Errorf("initialize knowledge runtime: %w", err)
 	}
 	settingsRuntime := settings.NewDefaultRuntime()
+	pluginCatalog := plugin.NewCatalog(cfg.Plugins.Dir)
 	pluginService, err := plugin.NewService(plugin.Options{
-		Catalog: plugin.NewCatalog(cfg.Plugins.Dir), Store: store, Groups: store,
-		Status: plugin.NewStatusRegistry(), Now: now,
+		Catalog: pluginCatalog, Store: store, Groups: store, Status: plugin.NewStatusRegistry(), Now: now,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("initialize plugin service: %w", err)
 	}
 	if err := pluginService.Reload(ctx); err != nil {
 		log.Printf("load plugin settings failed: %v", err)
+	}
+	pluginRuntime, err := plugin.NewRuntime(plugin.RuntimeOptions{
+		Catalog: pluginCatalog, Settings: pluginService, Status: pluginService.StatusRegistry(),
+		CommandTimeout: time.Duration(cfg.Plugins.CommandTimeoutMS) * time.Millisecond,
+		ObserveQueue:   cfg.Plugins.ObserveQueue, Logger: log.Default(),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("initialize plugin runtime: %w", err)
 	}
 	scheduleLocation := schedulerLocation(cfg)
 	triggerStats := triggerstats.NewService(store, triggerstats.Options{
@@ -294,6 +302,7 @@ func buildApplication(
 		Settings:       settingsRuntime,
 		CustomCommands: customCommands,
 		Telemetry:      telemetryRecorder,
+		Plugins:        pluginRuntime,
 	})
 	schedulerOptions := scheduler.RuntimeOptions{
 		Store: store, Send: pipeline.SendGroupText, Location: scheduleLocation, Logf: log.Printf,
@@ -348,6 +357,19 @@ func buildApplication(
 		adminComponent.Run = adminHealth.Wrap(adminComponent.Run)
 		components = append(components, adminComponent)
 	}
+	var pluginGateway *plugin.Gateway
+	if strings.TrimSpace(cfg.Plugins.Gateway.Token) != "" && strings.TrimSpace(cfg.Plugins.Gateway.Addr) != "" {
+		pluginGateway, err = plugin.NewGateway(plugin.GatewayOptions{
+			Addr: cfg.Plugins.Gateway.Addr, Token: cfg.Plugins.Gateway.Token,
+			MaxConcurrent: cfg.Plugins.Gateway.MaxConcurrent,
+			Timeout:       time.Duration(cfg.Plugins.Gateway.TimeoutSec) * time.Second,
+			Catalog:       pluginCatalog, Settings: pluginService, Status: pluginService.StatusRegistry(),
+			Sender: napcatGateway, Logger: log.Default(),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("initialize plugin gateway: %w", err)
+		}
+	}
 	components = append(components,
 		app.Component{Name: "napcat", Critical: true, Run: napcatServer.Serve},
 		app.Component{Name: "scheduler", Run: schedulerHealth.Wrap(func(ctx context.Context) error { schedulerRuntime.Run(ctx); return nil })},
@@ -358,6 +380,16 @@ func buildApplication(
 			return nil
 		}},
 	)
+	if pluginGateway != nil {
+		pluginGatewayComponent, err := app.HTTPComponent("plugin-gateway", pluginGateway.Server(), false)
+		if err != nil {
+			return nil, fmt.Errorf("create plugin gateway component: %w", err)
+		}
+		components = append(components, pluginGatewayComponent)
+	}
+	components = append(components, app.Component{
+		Name: "plugin-runtime", Run: func(ctx context.Context) error { pluginRuntime.Run(ctx); return nil },
+	})
 	if managementBackend != nil {
 		components = append(components,
 			app.Component{Name: "join-request-auto-approver", Run: workerHealth.Wrap(func(ctx context.Context) error {

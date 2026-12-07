@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/zjutjh/jxh-go/internal/groups"
 	"github.com/zjutjh/jxh-go/internal/management/auth"
 )
 
@@ -31,9 +30,24 @@ type SettingsStore interface {
 	UpdatePluginSetting(ctx context.Context, mutation UpdateSettingMutation) (Setting, error)
 }
 
+type GroupInfo struct {
+	ID      string
+	Name    string
+	BotRole string
+}
+
+type GroupListQuery struct {
+	Query string
+	Limit int
+}
+
+type GroupPageInfo struct {
+	Items []GroupInfo
+}
+
 type GroupStore interface {
-	ListGroups(ctx context.Context, query groups.StoreListQuery) (groups.Page, error)
-	GetGroup(ctx context.Context, id string) (groups.Group, bool, error)
+	ListPluginGroups(ctx context.Context, query GroupListQuery) (GroupPageInfo, error)
+	GetPluginGroup(ctx context.Context, id string) (GroupInfo, bool, error)
 }
 
 type UpdateSettingMutation struct {
@@ -178,9 +192,7 @@ func (s *Service) EnabledGroups(pluginID string) []int64 {
 	if !ok {
 		return nil
 	}
-	page, err := s.groups.ListGroups(context.Background(), groups.StoreListQuery{
-		ListQuery: groups.ListQuery{Limit: 500},
-	})
+	page, err := s.groups.ListPluginGroups(context.Background(), GroupListQuery{Limit: 500})
 	if err != nil {
 		return nil
 	}
@@ -220,7 +232,7 @@ func (s *Service) List(ctx context.Context, principal auth.Principal) ([]PluginV
 			global[setting.PluginID] = setting
 		}
 	}
-	groupsPage, err := s.groups.ListGroups(ctx, groups.StoreListQuery{ListQuery: groups.ListQuery{Limit: 500}})
+	groupsPage, err := s.groups.ListPluginGroups(ctx, GroupListQuery{Limit: 500})
 	if err != nil {
 		return nil, nil, fmt.Errorf("list groups for plugins: %w", err)
 	}
@@ -261,7 +273,7 @@ func (s *Service) Get(ctx context.Context, principal auth.Principal, pluginID st
 			view.HasGlobal = true
 		}
 	}
-	groupsPage, err := s.groups.ListGroups(ctx, groups.StoreListQuery{ListQuery: groups.ListQuery{Limit: 500}})
+	groupsPage, err := s.groups.ListPluginGroups(ctx, GroupListQuery{Limit: 500})
 	if err != nil {
 		return PluginView{}, fmt.Errorf("list groups for plugin: %w", err)
 	}
@@ -275,7 +287,7 @@ func (s *Service) Get(ctx context.Context, principal auth.Principal, pluginID st
 }
 
 type GroupState struct {
-	Group   groups.Group
+	Group   GroupInfo
 	Enabled bool
 	Source  string
 	Setting *Setting
@@ -308,9 +320,7 @@ func (s *Service) ListGroups(ctx context.Context, principal auth.Principal, plug
 		return GroupPage{}, fmt.Errorf("load plugin settings: %w", err)
 	}
 	global, groupSettings := splitPluginSettings(settings)
-	page, err := s.groups.ListGroups(ctx, groups.StoreListQuery{
-		ListQuery: groups.ListQuery{Query: strings.TrimSpace(query.Query), Limit: 500},
-	})
+	page, err := s.groups.ListPluginGroups(ctx, GroupListQuery{Query: strings.TrimSpace(query.Query), Limit: 500})
 	if err != nil {
 		return GroupPage{}, fmt.Errorf("list groups: %w", err)
 	}
@@ -353,7 +363,7 @@ func (s *Service) ListGroupPlugins(ctx context.Context, principal auth.Principal
 	if !principal.Has(auth.PermissionSettingsRead) {
 		return nil, ErrForbidden
 	}
-	group, found, err := s.groups.GetGroup(ctx, groupID)
+	group, found, err := s.groups.GetPluginGroup(ctx, groupID)
 	if err != nil {
 		return nil, fmt.Errorf("get group: %w", err)
 	}
@@ -381,7 +391,7 @@ func (s *Service) ListGroupPlugins(ctx context.Context, principal auth.Principal
 }
 
 type GroupPluginState struct {
-	Group   groups.Group
+	Group   GroupInfo
 	Plugin  Manifest
 	Enabled bool
 	Source  string
@@ -449,7 +459,7 @@ func splitPluginSettings(settings []Setting) (map[string]Setting, map[string]map
 	return global, groupSettings
 }
 
-func resolveGroupState(manifest Manifest, group groups.Group, groupID int64, global map[string]Setting, groupSettings map[string]map[int64]Setting) GroupState {
+func resolveGroupState(manifest Manifest, group GroupInfo, groupID int64, global map[string]Setting, groupSettings map[string]map[int64]Setting) GroupState {
 	state := GroupState{Group: group, Enabled: manifest.DefaultEnabled, Source: "default"}
 	if setting, ok := global[manifest.ID]; ok {
 		state.Enabled = setting.Enabled

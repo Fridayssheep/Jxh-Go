@@ -18,6 +18,7 @@ import (
 	"github.com/zjutjh/jxh-go/internal/messaging/linkcleaner"
 	"github.com/zjutjh/jxh-go/internal/messaging/quote"
 	"github.com/zjutjh/jxh-go/internal/platform/telemetry"
+	"github.com/zjutjh/jxh-go/internal/plugin"
 	"github.com/zjutjh/napcat-sdk/message"
 )
 
@@ -66,6 +67,7 @@ type Options struct {
 	CustomCommands       CustomCommandExecutor
 	MaintenanceAllowlist MaintenanceAllowlist
 	Telemetry            TelemetryRecorder
+	Plugins              *plugin.Runtime
 }
 
 type AIAnswerer interface {
@@ -94,16 +96,17 @@ type TelemetryRecorder interface {
 
 type Pipeline struct {
 	mu                   sync.RWMutex
-	knowledge            *knowledge.IndexRef
 	sender               Sender
 	groupRequests        *grouprequest.Service
-	stats                *triggerstats.Service
 	linkCleaner          *linkcleaner.Service
 	settings             *settings.Runtime
 	customCommands       CustomCommandExecutor
 	maintenanceAllowlist MaintenanceAllowlist
 	telemetry            TelemetryRecorder
 	commandRouter        *GroupCommandRouter
+	pluginRuntime        *plugin.Runtime
+	keyword              *keywordHandler
+	handlers             []GroupMessageHandler
 }
 
 func (p *Pipeline) SetSender(sender Sender) {
@@ -134,15 +137,30 @@ type PrivateMessage struct {
 
 func NewPipeline(opts Options) *Pipeline {
 	pipeline := &Pipeline{
-		knowledge:            opts.Knowledge,
 		groupRequests:        opts.GroupRequests,
-		stats:                opts.TriggerStats,
 		linkCleaner:          opts.LinkCleaner,
 		settings:             opts.Settings,
 		customCommands:       opts.CustomCommands,
 		maintenanceAllowlist: opts.MaintenanceAllowlist,
 		telemetry:            opts.Telemetry,
 		commandRouter:        NewGroupCommandRouter(opts),
+		pluginRuntime:        opts.Plugins,
+	}
+	pipeline.keyword = &keywordHandler{
+		knowledge: opts.Knowledge, stats: opts.TriggerStats, settings: opts.Settings, telemetry: opts.Telemetry,
+	}
+	pipeline.handlers = []GroupMessageHandler{
+		messageHandlerFunc{name: "commands", fn: pipeline.handleCommands},
+		messageHandlerFunc{name: "plugin-commands", fn: pipeline.handlePluginCommand},
+		messageHandlerFunc{name: "custom-commands", fn: pipeline.handleCustomCommands},
+		messageHandlerFunc{name: "link-cleaner", fn: pipeline.handleLinkCleaner},
+		messageHandlerFunc{name: "keyword", fn: func(ctx context.Context, msg GroupMessage) (bool, error) {
+			sender := pipeline.currentSender()
+			if sender == nil {
+				return false, nil
+			}
+			return pipeline.keyword.Handle(ctx, msg, sender)
+		}},
 	}
 	pipeline.SetSender(opts.Sender)
 	return pipeline
@@ -156,53 +174,19 @@ func (p *Pipeline) HandleGroupMessage(ctx context.Context, msg GroupMessage) err
 	p.recordTelemetry(telemetry.Observation{
 		Kind: telemetry.EventGroupMessage, GroupID: msg.GroupID, UserID: msg.UserID, Result: telemetry.ResultSuccess,
 	})
-	text := strings.TrimSpace(msg.Text)
-	handled, err := p.commandRouter.Handle(ctx, msg, sender)
-	if handled || err != nil {
-		return err
-	}
-	if p.customCommands != nil && p.featureEnabled(msg.GroupID, settings.FeatureCustomCommand) {
-		handled, err := p.handleCustomCommand(ctx, msg, text, sender)
-		if handled || err != nil {
-			return err
-		}
-	}
-	if p.linkCleaner != nil && p.featureEnabled(msg.GroupID, settings.FeatureLinkCleaner) {
-		startedAt := time.Now()
-		cleaned, err := p.linkCleaner.CleanMessage(ctx, msg.Text, msg.Segments)
+	var result error
+	for _, handler := range p.handlers {
+		handled, err := handler.Handle(ctx, msg)
 		if err != nil {
-			log.Printf("clean tracked links failed: %v", err)
+			result = err
+			break
 		}
-		if err != nil && len(cleaned) == 0 {
-			p.recordTelemetry(telemetry.Observation{
-				Kind: telemetry.EventLinkClean, GroupID: msg.GroupID, UserID: msg.UserID,
-				FeatureKey: string(settings.FeatureLinkCleaner), Result: telemetry.ResultFailed, Duration: time.Since(startedAt),
-			})
-		}
-		if len(cleaned) > 0 {
-			sendErr := sender.SendGroupText(ctx, msg.GroupID, trackedLinkReplyPrefix+"\n"+strings.Join(cleaned, "\n"))
-			result := telemetry.ResultSuccess
-			if err != nil {
-				result = telemetry.ResultPartial
-			}
-			if sendErr != nil {
-				result = telemetry.ResultFailed
-			}
-			p.recordTelemetry(telemetry.Observation{
-				Kind: telemetry.EventLinkClean, GroupID: msg.GroupID, UserID: msg.UserID,
-				FeatureKey: string(settings.FeatureLinkCleaner), Result: result, Duration: time.Since(startedAt),
-			})
-			return sendErr
+		if handled {
+			break
 		}
 	}
-	if text == "" {
-		return nil
-	}
-	if p.knowledge != nil && p.featureEnabled(msg.GroupID, settings.FeatureKeywordReply) {
-		_, err := p.handleKeywordReply(ctx, text, msg.UserID, msg.GroupID, groupKeywordReplyTarget{sender: sender, groupID: msg.GroupID})
-		return err
-	}
-	return nil
+	p.observeMessage(msg)
+	return result
 }
 
 // HandlePrivateMessage intentionally exposes only exact keyword replies. Private
@@ -214,82 +198,76 @@ func (p *Pipeline) HandlePrivateMessage(ctx context.Context, msg PrivateMessage)
 		return nil
 	}
 	text := strings.TrimSpace(msg.Text)
-	if text == "" || p.knowledge == nil || (p.settings != nil && !p.settings.PrivateKeywordReplyEnabled()) {
+	if text == "" {
 		return nil
 	}
-	_, err := p.handleKeywordReply(ctx, text, msg.UserID, 0, privateKeywordReplyTarget{sender: sender, userID: msg.UserID})
+	_, err := p.keyword.HandlePrivate(ctx, msg, sender)
 	return err
 }
 
-func (p *Pipeline) handleKeywordReply(
-	ctx context.Context,
-	text string,
-	userID int64,
-	statisticsGroupID int64,
-	target keywordReplyTarget,
-) (bool, error) {
-	if conflict, ok := p.knowledge.LookupConflict(text); ok {
-		startedAt := time.Now()
-		err := target.SendText(ctx, formatKnowledgeConflictReply(conflict))
-		result := telemetry.ResultParseFailed
-		if err != nil {
-			result = telemetry.ResultFailed
-		}
-		p.recordTelemetry(telemetry.Observation{
-			Kind: telemetry.EventKeywordReply, GroupID: statisticsGroupID, UserID: userID,
-			FeatureKey: string(settings.FeatureKeywordReply), Result: result, Duration: time.Since(startedAt),
-		})
-		return true, err
+func (p *Pipeline) handleCommands(ctx context.Context, msg GroupMessage) (bool, error) {
+	sender := p.currentSender()
+	if sender == nil {
+		return false, nil
 	}
-	entry, ok := p.knowledge.Lookup(text)
-	if !ok {
+	return p.commandRouter.Handle(ctx, msg, sender)
+}
+
+func (p *Pipeline) handleCustomCommands(ctx context.Context, msg GroupMessage) (bool, error) {
+	sender := p.currentSender()
+	if sender == nil || p.customCommands == nil || !p.featureEnabled(msg.GroupID, settings.FeatureCustomCommand) {
+		return false, nil
+	}
+	return p.handleCustomCommand(ctx, msg, strings.TrimSpace(msg.Text), sender)
+}
+
+func (p *Pipeline) handleLinkCleaner(ctx context.Context, msg GroupMessage) (bool, error) {
+	sender := p.currentSender()
+	if sender == nil || p.linkCleaner == nil || !p.featureEnabled(msg.GroupID, settings.FeatureLinkCleaner) {
 		return false, nil
 	}
 	startedAt := time.Now()
-	if err := sendKeywordReply(ctx, target, entry.SourceKey, entry.Answer); err != nil {
+	cleaned, err := p.linkCleaner.CleanMessage(ctx, msg.Text, msg.Segments)
+	if err != nil {
+		log.Printf("clean tracked links failed: %v", err)
+	}
+	if err != nil && len(cleaned) == 0 {
 		p.recordTelemetry(telemetry.Observation{
-			Kind: telemetry.EventKeywordReply, GroupID: statisticsGroupID, UserID: userID,
-			FeatureKey: string(settings.FeatureKeywordReply), Result: telemetry.ResultFailed,
-			Duration: time.Since(startedAt), KnowledgeKey: entry.SourceKey,
+			Kind: telemetry.EventLinkClean, GroupID: msg.GroupID, UserID: msg.UserID,
+			FeatureKey: string(settings.FeatureLinkCleaner), Result: telemetry.ResultFailed, Duration: time.Since(startedAt),
 		})
-		return true, err
+	}
+	if len(cleaned) == 0 {
+		return false, nil
+	}
+	sendErr := sender.SendGroupText(ctx, msg.GroupID, trackedLinkReplyPrefix+"\n"+strings.Join(cleaned, "\n"))
+	result := telemetry.ResultSuccess
+	if err != nil {
+		result = telemetry.ResultPartial
+	}
+	if sendErr != nil {
+		result = telemetry.ResultFailed
 	}
 	p.recordTelemetry(telemetry.Observation{
-		Kind: telemetry.EventKeywordReply, GroupID: statisticsGroupID, UserID: userID,
-		FeatureKey: string(settings.FeatureKeywordReply), Result: telemetry.ResultSuccess,
-		Duration: time.Since(startedAt), KnowledgeKey: entry.SourceKey,
+		Kind: telemetry.EventLinkClean, GroupID: msg.GroupID, UserID: msg.UserID,
+		FeatureKey: string(settings.FeatureLinkCleaner), Result: result, Duration: time.Since(startedAt),
 	})
-	if p.stats != nil {
-		if err := p.stats.RecordKeywordReply(ctx, entry.SourceKey, statisticsGroupID); err != nil {
-			// 统计是附加能力，失败时不能阻断原本的关键词回复。
-			log.Printf("record keyword reply trigger failed: %v", err)
-		}
-	}
-	return true, nil
+	return true, sendErr
 }
 
-func formatKnowledgeConflictReply(conflict knowledge.ExactConflict) string {
-	var reply strings.Builder
-	reply.WriteString("这个词条冲突了呢，小弘不知道要告诉你那一条了啦，请告诉我们的客户学长学姐们解决啦：")
-	if key := strings.TrimSpace(conflict.Key); key != "" {
-		reply.WriteString("\n触发词条：")
-		reply.WriteString(key)
+func (p *Pipeline) observeMessage(msg GroupMessage) {
+	if p.pluginRuntime == nil || msg.IsSelf || msg.GroupID <= 0 {
+		return
 	}
-	reply.WriteString("\n冲突词条：")
-	for _, entry := range conflict.Entries {
-		reply.WriteString("\n")
-		if entry.Row > 0 {
-			_, _ = fmt.Fprintf(&reply, "第 %d 行：", entry.Row)
-		} else {
-			reply.WriteString("未知行：")
-		}
-		keyword := strings.TrimSpace(entry.Keyword)
-		if keyword == "" {
-			keyword = entry.SourceKey
-		}
-		reply.WriteString(keyword)
+	event := plugin.MessageEvent{
+		EventID: fmt.Sprintf("qqmsg:%d:%d", msg.GroupID, msg.MessageID), Type: "group_message",
+		OccurredAt: time.Now(), GroupID: msg.GroupID, UserID: msg.UserID, MessageID: msg.MessageID,
+		Text: msg.Text, AtUsers: append([]int64(nil), msg.AtUsers...),
 	}
-	return reply.String()
+	if msg.Reply != (ReplyRef{}) {
+		event.Reply = &plugin.ReplyRef{ID: msg.Reply.ID, Seq: msg.Reply.Seq}
+	}
+	p.pluginRuntime.Observe(event)
 }
 
 func (p *Pipeline) handleCustomCommand(ctx context.Context, msg GroupMessage, text string, sender Sender) (bool, error) {

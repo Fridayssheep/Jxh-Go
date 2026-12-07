@@ -882,7 +882,7 @@ func (s *Store) RecordAutomaticReviewFailure(ctx context.Context, mutation joinr
 	var result joinrequests.Request
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var row joinRequestManagerRow
-		err := selectJoinRequestManager(tx.Clauses(clause.Locking{Strength: "UPDATE"})).
+		err := selectJoinRequestManager(tx.Clauses(clause.Locking{Strength: "UPDATE", Table: clause.Table{Name: "request"}})).
 			Where("request.flag = ?", mutation.RequestID).Take(&row).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return joinrequests.ErrNotFound
@@ -968,7 +968,7 @@ func (s *Store) RetryRequest(ctx context.Context, mutation joinrequests.RetryMut
 			actorID = *mutation.Context.Actor.UserID
 		}
 		var row joinRequestManagerRow
-		rowErr := selectJoinRequestManager(tx.Clauses(clause.Locking{Strength: "UPDATE"})).
+		rowErr := selectJoinRequestManager(tx.Clauses(clause.Locking{Strength: "UPDATE", Table: clause.Table{Name: "request"}})).
 			Where("request.flag = ?", mutation.RequestID).Take(&row).Error
 		if rowErr != nil && !errors.Is(rowErr, gorm.ErrRecordNotFound) {
 			return rowErr
@@ -1273,7 +1273,7 @@ func (s *Store) BeginDecisions(ctx context.Context, mutation joinrequests.BeginM
 		locked := make(map[string]joinRequestManagerRow, len(items))
 		for _, item := range items {
 			var row joinRequestManagerRow
-			err := selectJoinRequestManager(tx.Clauses(clause.Locking{Strength: "UPDATE"})).Where("request.flag = ?", item.ID).Take(&row).Error
+			err := selectJoinRequestManager(tx.Clauses(clause.Locking{Strength: "UPDATE", Table: clause.Table{Name: "request"}})).Where("request.flag = ?", item.ID).Take(&row).Error
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return joinrequests.ErrNotFound
 			}

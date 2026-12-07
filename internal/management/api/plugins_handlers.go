@@ -199,7 +199,7 @@ func (h *PluginHandlers) listGroups(w http.ResponseWriter, r *http.Request) {
 			GroupID: item.Group.ID, Name: item.Group.Name, BotRole: item.Group.BotRole,
 			Enabled: item.Enabled, Source: item.Source,
 		}
-		if item.Setting != nil {
+		if item.Source == plugin.ScopeGroup && item.Setting != nil {
 			dto.Revision = item.Setting.Revision
 		}
 		items = append(items, dto)
@@ -231,7 +231,7 @@ func (h *PluginHandlers) listGroupPlugins(w http.ResponseWriter, r *http.Request
 			Version: item.Plugin.Version, Icon: item.Plugin.Icon, Order: item.Plugin.Order,
 			Status: h.service.Status(item.Plugin.ID).Status, Enabled: item.Enabled, Source: item.Source,
 		}
-		if item.Setting != nil {
+		if item.Source == plugin.ScopeGroup && item.Setting != nil {
 			dto.Revision = item.Setting.Revision
 		}
 		out = append(out, dto)

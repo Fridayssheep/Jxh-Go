@@ -135,10 +135,7 @@ func normalizeManifest(manifest *Manifest) error {
 		default:
 			return fmt.Errorf("plugin command permission is invalid")
 		}
-		if command.TimeoutMS == 0 {
-			command.TimeoutMS = 1500
-		}
-		if command.TimeoutMS < 100 || command.TimeoutMS > 5000 {
+		if command.TimeoutMS != 0 && (command.TimeoutMS < 100 || command.TimeoutMS > 5000) {
 			return fmt.Errorf("plugin command timeout is invalid")
 		}
 		if err := validateHTTPURL(command.URL); err != nil {

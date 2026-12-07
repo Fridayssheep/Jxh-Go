@@ -902,8 +902,9 @@ func mapJoinRequestSummary(value joinrequests.Request) joinRequestSummaryDTO {
 }
 
 func joinRequestRetryable(value joinrequests.Request) bool {
-	return value.DecisionStatus == joinrequests.DecisionPending &&
+	return value.Retry.LegacyStatusPending && value.DecisionStatus == joinrequests.DecisionPending &&
 		value.ObservedStatus == joinrequests.ObservedPending && value.SubType == joinrequests.SubTypeAdd &&
+		value.Retry.PolicyActive && !value.Retry.AutomaticReviewFailed &&
 		(value.AIParse.Status == joinrequests.AIParseFailed || value.Retry.ReviewPaused ||
 			value.Retry.ReviewRetries > 0 || value.Retry.ReviewRetryAfter != nil)
 }

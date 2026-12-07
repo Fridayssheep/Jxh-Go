@@ -101,11 +101,14 @@ type AIParseResult struct {
 }
 
 type RetryState struct {
-	AIParseRetries    uint64
-	AIParseRetryAfter *time.Time
-	ReviewRetries     uint64
-	ReviewRetryAfter  *time.Time
-	ReviewPaused      bool
+	AIParseRetries        uint64
+	AIParseRetryAfter     *time.Time
+	ReviewRetries         uint64
+	ReviewRetryAfter      *time.Time
+	ReviewPaused          bool
+	LegacyStatusPending   bool
+	PolicyActive          bool
+	AutomaticReviewFailed bool
 }
 
 type Request struct {

@@ -119,6 +119,11 @@ type joinRequestManagerRow struct {
 	AutoReviewRetries    uint       `gorm:"column:auto_review_retries"`
 	AutoReviewRetryAfter *time.Time `gorm:"column:auto_review_retry_after"`
 	AutoReviewPaused     bool       `gorm:"column:auto_review_paused"`
+
+	RetryPolicyEnabled    *bool      `gorm:"column:retry_policy_enabled"`
+	RetryPolicyAutoReject *bool      `gorm:"column:retry_policy_auto_reject"`
+	RetryPolicyUpdatedAt  *time.Time `gorm:"column:retry_policy_updated_at"`
+	RetryAutomaticFailed  bool       `gorm:"column:retry_automatic_failed"`
 }
 
 type joinDecisionManagerRow struct {
@@ -547,8 +552,14 @@ request.validation_snapshot, request.automatic_review, request.ai_parsed_at, req
 request.decision_source, request.revision, request.last_decision_id, request.processing_expires_at,
 request.requested_at, request.first_seen_at, request.last_seen_at,
 request.ai_parse_retries, request.ai_parse_retry_after, request.auto_review_retries,
-request.auto_review_retry_after, request.auto_review_paused`).
-		Joins("LEFT JOIN managed_groups AS managed ON managed.group_id = request.group_id")
+request.auto_review_retry_after, request.auto_review_paused,
+retry_policy.enabled AS retry_policy_enabled, retry_policy.auto_reject AS retry_policy_auto_reject,
+retry_policy.updated_at AS retry_policy_updated_at,
+EXISTS (SELECT 1 FROM group_join_decisions AS retry_decision
+        WHERE retry_decision.request_id = request.id
+          AND retry_decision.source = 'automatic' AND retry_decision.status = 'failed') AS retry_automatic_failed`).
+		Joins("LEFT JOIN managed_groups AS managed ON managed.group_id = request.group_id").
+		Joins("LEFT JOIN group_join_policies AS retry_policy ON retry_policy.group_id = request.group_id")
 }
 
 func joinRequestFromManagerRow(row joinRequestManagerRow) (joinrequests.Request, error) {
@@ -618,11 +629,14 @@ func joinRequestFromManagerRow(row joinRequestManagerRow) (joinrequests.Request,
 		}, AutomaticReview: automaticReview, RequestedAt: requestedAt, Version: row.Revision, LastDecisionID: row.LastDecisionID,
 		Comment: row.Comment, FirstObservedAt: firstSeenAt, LastObservedAt: lastSeenAt,
 		Retry: joinrequests.RetryState{
-			AIParseRetries:    uint64(row.AIParseRetries),
-			AIParseRetryAfter: utcTimePointer(row.AIParseRetryAfter),
-			ReviewRetries:     uint64(row.AutoReviewRetries),
-			ReviewRetryAfter:  utcTimePointer(row.AutoReviewRetryAfter),
-			ReviewPaused:      row.AutoReviewPaused,
+			AIParseRetries:        uint64(row.AIParseRetries),
+			AIParseRetryAfter:     utcTimePointer(row.AIParseRetryAfter),
+			ReviewRetries:         uint64(row.AutoReviewRetries),
+			ReviewRetryAfter:      utcTimePointer(row.AutoReviewRetryAfter),
+			ReviewPaused:          row.AutoReviewPaused,
+			LegacyStatusPending:   row.Status == grouprequest.StatusPending,
+			PolicyActive:          row.RetryPolicyEnabled != nil && (*row.RetryPolicyEnabled || (row.RetryPolicyAutoReject != nil && *row.RetryPolicyAutoReject)),
+			AutomaticReviewFailed: row.RetryAutomaticFailed,
 		},
 	}, nil
 }
@@ -960,7 +974,7 @@ func (s *Store) RetryRequest(ctx context.Context, mutation joinrequests.RetryMut
 			return joinrequests.ErrNotFound
 		}
 		if mutation.GroupID != "" && (row.GroupID == nil || strconv.FormatInt(*row.GroupID, 10) != mutation.GroupID) {
-			return joinrequests.ErrConflict
+			return joinrequests.ErrNotFound
 		}
 		if row.Revision != mutation.ExpectedVersion {
 			return joinrequests.ErrConflict
@@ -970,8 +984,11 @@ func (s *Store) RetryRequest(ctx context.Context, mutation joinrequests.RetryMut
 			row.Status != grouprequest.StatusPending || row.SubType != string(joinrequests.SubTypeAdd) {
 			return joinrequests.ErrNotRetryable
 		}
-		retryable := row.AIParseStatus == string(joinrequests.AIParseFailed) || row.AutoReviewPaused ||
-			row.AutoReviewRetries > 0 || row.AutoReviewRetryAfter != nil
+		policyActive := row.RetryPolicyEnabled != nil &&
+			(*row.RetryPolicyEnabled || (row.RetryPolicyAutoReject != nil && *row.RetryPolicyAutoReject))
+		retryable := (row.AIParseStatus == string(joinrequests.AIParseFailed) || row.AutoReviewPaused ||
+			row.AutoReviewRetries > 0 || row.AutoReviewRetryAfter != nil) &&
+			policyActive && !row.RetryAutomaticFailed
 		if !retryable {
 			return joinrequests.ErrNotRetryable
 		}

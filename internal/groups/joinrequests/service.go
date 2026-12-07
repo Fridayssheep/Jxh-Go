@@ -503,7 +503,10 @@ func (s *Service) RetryBulk(ctx context.Context, principal auth.Principal, input
 		switch {
 		case err == nil:
 			if !validRequest(value, true) || value.ID != item.ID || value.Version != item.Version+1 {
-				return RetryResult{}, ErrInvalidData
+				retryItem.Outcome = RetryFailed
+				retryItem.Error = &ItemError{Code: "invalid_result", Message: "重试结果校验失败"}
+				result.FailedCount++
+				break
 			}
 			value = s.normalizeRequestWithRule(value, rule)
 			retryItem.Request = &value

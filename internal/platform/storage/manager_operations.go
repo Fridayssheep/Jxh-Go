@@ -547,7 +547,7 @@ func applicantFromPayload(value applicantFieldsPayload) joinrequests.ApplicantFi
 
 func selectJoinRequestManager(db *gorm.DB) *gorm.DB {
 	return db.Table("group_join_requests AS request").
-		Select(`request.id AS internal_id, request.flag, request.group_id, COALESCE(managed.name, '') AS group_name,
+		Select(fmt.Sprintf(`request.id AS internal_id, request.flag, request.group_id, COALESCE(managed.name, '') AS group_name,
 request.user_id, request.applicant_nickname, request.student_id, request.student_name, request.major,
 request.sub_type, request.comment, request.source, request.status, request.ai_parse_status, request.ai_error_code,
 request.validation_snapshot, request.automatic_review, request.ai_parsed_at, request.observed_status, request.decision_status,
@@ -562,9 +562,10 @@ EXISTS (SELECT 1 FROM group_join_decisions AS retry_decision
         WHERE retry_decision.request_id = request.id
           AND retry_decision.source = 'automatic' AND retry_decision.status = 'failed') AS retry_automatic_failed,
 EXISTS (SELECT 1 FROM join_approval_rule_state AS retry_rule
-        WHERE retry_rule.rule_version = 4 AND retry_rule.status = 'ready'
+        WHERE retry_rule.rule_version = %d AND retry_rule.status = '%s'
           AND retry_rule.activated_at IS NOT NULL
-          AND COALESCE(request.first_seen_at, request.requested_at) >= retry_rule.activated_at) AS retry_rule_activated`).
+          AND COALESCE(request.first_seen_at, request.requested_at) >= retry_rule.activated_at) AS retry_rule_activated`,
+			joinrequests.AutoApprovalRuleVersion, joinrequests.RuleStateReady)).
 		Joins("LEFT JOIN managed_groups AS managed ON managed.group_id = request.group_id").
 		Joins("LEFT JOIN group_join_policies AS retry_policy ON retry_policy.group_id = request.group_id")
 }

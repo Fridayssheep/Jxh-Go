@@ -383,7 +383,7 @@ func (s *Service) preview(definition Definition, sample ValidationSample, exclud
 	result := ValidationResult{Issues: []ValidationIssue{}, Warnings: []ValidationIssue{}, ParsedArguments: []ParsedArgument{}, RenderedActions: []RenderedAction{}}
 	result.Issues = append(result.Issues, ValidateDefinition(definition)...)
 	result.Issues = append(result.Issues, validateSample(sample)...)
-	if s.registry.Conflicts(definition.Name, excludingCommandID) {
+	if s.registry.Conflicts(definition.Name, excludingCommandID) || s.isReserved(definition.Name) {
 		result.Issues = append(result.Issues, ValidationIssue{Path: "definition.name", Code: "command_name_conflict", Message: "command name conflicts with an active command"})
 	}
 	if len(result.Issues) != 0 {

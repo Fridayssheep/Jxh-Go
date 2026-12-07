@@ -558,7 +558,6 @@ func resolveGroupState(manifest Manifest, group GroupInfo, groupID int64, global
 	if setting, ok := global[manifest.ID]; ok {
 		state.Enabled = setting.Enabled
 		state.Source = ScopeGlobal
-		state.Setting = &setting
 	}
 	if groupsForPlugin, ok := groupSettings[manifest.ID]; ok {
 		if setting, exists := groupsForPlugin[groupID]; exists {

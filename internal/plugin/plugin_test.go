@@ -6,7 +6,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
+	"time"
+
+	"github.com/zjutjh/jxh-go/internal/management/auth"
 )
 
 func TestResolveGroupStateOnlyExposesGroupOverride(t *testing.T) {
@@ -140,5 +144,72 @@ func TestRuntimeSendsPluginToken(t *testing.T) {
 	})
 	if observeAuth != "Bearer secret-token" {
 		t.Fatalf("observe authorization = %q", observeAuth)
+	}
+}
+
+type testSettingsStore struct{}
+
+func (testSettingsStore) LoadAllPluginSettings(context.Context) ([]Setting, error) { return nil, nil }
+func (testSettingsStore) ListPluginSettings(context.Context, string) ([]Setting, error) {
+	return nil, nil
+}
+func (testSettingsStore) ListGroupPluginSettings(context.Context, int64) ([]Setting, error) {
+	return nil, nil
+}
+func (testSettingsStore) UpdatePluginSetting(context.Context, UpdateSettingMutation) (Setting, error) {
+	return Setting{}, nil
+}
+
+type testGroupStore struct {
+	items []GroupInfo
+}
+
+func (s testGroupStore) ListPluginGroups(_ context.Context, query GroupListQuery) (GroupPageInfo, error) {
+	items := make([]GroupInfo, 0, len(s.items))
+	for _, item := range s.items {
+		if query.Cursor != "" {
+			itemID, _ := strconv.ParseInt(item.ID, 10, 64)
+			cursorID, _ := strconv.ParseInt(query.Cursor, 10, 64)
+			if itemID <= cursorID {
+				continue
+			}
+		}
+		items = append(items, item)
+	}
+	return GroupPageInfo{Items: items}, nil
+}
+func (testGroupStore) GetPluginGroup(context.Context, string) (GroupInfo, bool, error) {
+	return GroupInfo{}, false, nil
+}
+
+func TestListGroupsUsesNumericCursor(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "demo"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := "id: demo\nname: Demo\nversion: 0.1.0\n"
+	if err := os.WriteFile(filepath.Join(dir, "demo", "plugin.yaml"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service, err := NewService(Options{
+		Catalog: NewCatalog(dir), Store: testSettingsStore{}, Now: time.Now,
+		Groups: testGroupStore{items: []GroupInfo{
+			{ID: "999", Name: "999"}, {ID: "1000", Name: "1000"}, {ID: "20000", Name: "20000"},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := service.ListGroups(context.Background(), auth.Principal{Role: auth.RoleSuperAdmin}, "demo", GroupQuery{Cursor: "999", Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]string, 0, len(page.Items))
+	for _, item := range page.Items {
+		got = append(got, item.Group.ID)
+	}
+	want := []string{"1000", "20000"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("groups = %v, want %v", got, want)
 	}
 }

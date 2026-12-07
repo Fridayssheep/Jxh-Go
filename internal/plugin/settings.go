@@ -385,9 +385,6 @@ func (s *Service) ListGroups(ctx context.Context, principal auth.Principal, plug
 			return GroupPage{}, fmt.Errorf("list groups: %w", err)
 		}
 		for _, group := range chunk.Items {
-			if query.Cursor != "" && group.ID <= query.Cursor {
-				continue
-			}
 			groupID, parseErr := strconv.ParseInt(group.ID, 10, 64)
 			if parseErr != nil {
 				continue

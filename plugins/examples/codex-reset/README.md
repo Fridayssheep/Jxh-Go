@@ -21,6 +21,7 @@ plugins/examples/codex-reset/
 | `JXH_CODEX_STATUS_URL` | 可选，返回 `{"reset_at":"..."}` 的状态接口 |
 | `JXH_RESET_TIMES` | 没有状态接口时使用的每日重置时间，例如 `10:00,18:00` |
 | `JXH_RESET_MESSAGE` | 群提醒文案 |
+| `JXH_TIMEZONE` | 计算每日重置时间的时区，默认 `Asia/Shanghai` |
 
 ## compose 示例
 

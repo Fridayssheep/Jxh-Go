@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 GATEWAY = os.environ.get("JXH_GATEWAY_URL", "http://bot:8091").rstrip("/")
 TOKEN = os.environ.get("JXH_PLUGIN_TOKEN", "")
@@ -23,6 +24,7 @@ PLUGIN_ID = os.environ.get("JXH_PLUGIN_ID", "codex-reset")
 POLL_SECONDS = int(os.environ.get("JXH_POLL_SECONDS", "60"))
 STATE_FILE = Path(os.environ.get("JXH_STATE_FILE", "/state/state.json"))
 STATUS_URL = os.environ.get("JXH_CODEX_STATUS_URL", "").strip()
+TIMEZONE = ZoneInfo(os.environ.get("JXH_TIMEZONE", "Asia/Shanghai"))
 RESET_TIMES = [item.strip() for item in os.environ.get("JXH_RESET_TIMES", "10:00,18:00").split(",") if item.strip()]
 COMMAND_PORT = int(os.environ.get("JXH_PLUGIN_COMMAND_PORT", "9000"))
 TEMPLATE = os.environ.get(
@@ -31,7 +33,7 @@ TEMPLATE = os.environ.get(
 )
 
 state_lock = threading.Lock()
-state: dict[str, Any] = {"last_reset_key": ""}
+state: dict[str, Any] = {"last_reset_key": "", "initialized": False}
 
 
 def load_state() -> None:
@@ -103,7 +105,7 @@ def fetch_reset_at() -> datetime | None:
             return None
     # Fallback: configured daily reset times, useful as an example and for
     # services that can only describe a fixed schedule.
-    now = datetime.now().astimezone()
+    now = datetime.now(TIMEZONE)
     candidates = []
     for item in RESET_TIMES:
         try:
@@ -118,12 +120,35 @@ def fetch_reset_at() -> datetime | None:
     return max(candidates) if candidates else None
 
 
+def send_to_group(group_id: int) -> bool:
+    for attempt in range(3):
+        status, _ = gateway_request(
+            "POST",
+            "/v1/messages",
+            {"group_id": group_id, "text": TEMPLATE},
+        )
+        if status == 204:
+            return True
+        if status == 403:
+            return False  # group disabled; retrying cannot help
+        time.sleep(min(10, 2 ** attempt))
+    print(f"send to group {group_id} failed after retries", flush=True)
+    return False
+
+
 def poll_once() -> None:
     reset_at = fetch_reset_at()
     if reset_at is None:
         return
     key = reset_at.isoformat(timespec="minutes")
     with state_lock:
+        if not state.get("initialized"):
+            # Do not backfill a reminder for a reset that happened before the
+            # process started. Start from the next observed reset.
+            state["initialized"] = True
+            state["last_reset_key"] = key
+            save_state()
+            return
         if state.get("last_reset_key") == key:
             return
     groups = enabled_groups()
@@ -131,22 +156,12 @@ def poll_once() -> None:
         return
     sent = 0
     for group_id in groups:
-        status, _ = gateway_request(
-            "POST",
-            "/v1/messages",
-            {"group_id": group_id, "text": TEMPLATE},
-        )
-        if status == 204:
+        if send_to_group(group_id):
             sent += 1
-        elif status == 403:
-            continue  # 群未启用该插件
-        else:
-            print(f"send to group {group_id} failed: status={status}", flush=True)
-    if sent:
-        with state_lock:
-            state["last_reset_key"] = key
-        save_state()
-        print(f"sent reset reminder to {sent} group(s) for {key}", flush=True)
+    with state_lock:
+        state["last_reset_key"] = key
+    save_state()
+    print(f"processed reset reminder for {sent} group(s) for {key}", flush=True)
 
 
 class CommandHandler(BaseHTTPRequestHandler):
@@ -154,8 +169,15 @@ class CommandHandler(BaseHTTPRequestHandler):
         return
 
     def do_POST(self) -> None:  # noqa: N802
-        length = int(self.headers.get("Content-Length", "0"))
-        raw = self.rfile.read(min(length, 64 * 1024))
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = -1
+        if length < 0 or length > 64 * 1024:
+            self.send_response(400)
+            self.end_headers()
+            return
+        raw = self.rfile.read(length)
         if self.path == "/command":
             try:
                 event = json.loads(raw or b"{}")
@@ -181,17 +203,19 @@ def serve_commands() -> None:
     server.serve_forever()
 
 
+def heartbeat_loop() -> None:
+    while True:
+        heartbeat()
+        time.sleep(15)
+
+
 def main() -> None:
     if not TOKEN:
         raise SystemExit("JXH_PLUGIN_TOKEN is required")
     load_state()
     threading.Thread(target=serve_commands, daemon=True).start()
-    last_heartbeat = 0.0
+    threading.Thread(target=heartbeat_loop, daemon=True).start()
     while True:
-        now = time.monotonic()
-        if now - last_heartbeat >= 15:
-            heartbeat()
-            last_heartbeat = now
         try:
             poll_once()
         except Exception as error:  # noqa: BLE001 - example plugin keeps running
